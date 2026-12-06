@@ -16,8 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 iced = { version = "0.14.0", features = ["tokio", "qr_code", "image-without-codecs"] }
-# Avatars are JPEGs: only that decoder, not every format iced's `image` feature brings.
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Avatars and artwork are JPEGs, logos PNGs: only those decoders, not every format iced's `image` feature brings.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 steam-core = { version = "0.1.0", path = "../steam-core" }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

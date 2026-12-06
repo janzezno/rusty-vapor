@@ -70,6 +70,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marks it read on Steam's other clients too. A friend's typing shows for a
   few seconds. On Linux, a message that arrives while the window isn't focused
   shows as a desktop notification, one per friend.
+- Game artwork from Steam's image CDN. The library list shows each game's
+  icon. Covers, hero banners and logos are fetched the same way for the views
+  that will use them. Pictures are fetched only for what is on screen, shrunk
+  to the size they are shown at, and kept in `~/.cache/rusty-vapor/art`;
+  pictures Steam doesn't have are remembered, so they aren't asked for again.
+  The library cache is fetched again in full once, to learn where each game's
+  pictures are.
 
 ### Changed
 

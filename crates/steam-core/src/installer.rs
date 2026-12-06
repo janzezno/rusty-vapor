@@ -798,6 +798,7 @@ mod tests {
                 launch: vec![],
                 linux_runtime: None,
                 parent: None,
+                art: Default::default(),
             },
         );
         let session = Session {

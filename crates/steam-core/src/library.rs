@@ -56,6 +56,8 @@ pub struct OwnedApp {
     pub linux_runtime: Option<String>,
     /// For DLC, the game it belongs to.
     pub parent: Option<u32>,
+    /// Where its pictures are on Steam's CDN.
+    pub art: crate::art::AppArt,
 }
 
 /// Brings `cache` up to date with `licenses`, fetching only what changed.
@@ -357,6 +359,7 @@ fn parse_app(appid: u32, change_number: u32, buffer: &[u8]) -> Option<CachedApp>
         launch: crate::launch::parse(&root),
         linux_runtime: crate::launch::linux_runtime(&root),
         parent,
+        art: crate::art::parse(common),
     })
 }
 
@@ -377,6 +380,7 @@ mod tests {
                 launch: vec![],
                 linux_runtime: None,
                 parent: None,
+                art: Default::default(),
             }
         );
         assert_eq!(parse_app(10, 3, b""), None);
@@ -441,6 +445,7 @@ mod tests {
                             launch: vec![],
                             linux_runtime: None,
                             parent: None,
+                            art: Default::default(),
                         },
                     )
                 })

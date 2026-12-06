@@ -1,10 +1,11 @@
 //! The library page: search, filters and the list of owned apps.
 
 use iced::widget::{
-    Id, button, center, checkbox, column, container, mouse_area, pick_list, progress_bar, row, scrollable, space, text,
-    text_input,
+    Id, button, center, checkbox, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable,
+    space, text, text_input,
 };
 use iced::{Center, Color, Element, Fill};
+use steam_core::art::{ArtIndex, ArtKind};
 use steam_core::depots::Platform;
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::InstallState;
@@ -87,15 +88,38 @@ impl App {
             .into()
     }
 
-    /// Builds only the rows in view; spacers stand in for the rest so the
-    /// scrollbar still matches the full list.
-    fn virtual_list<'a>(&'a self, apps: &'a [OwnedApp]) -> Element<'a, Message> {
+    /// The positions in `visible` of the rows to build: those in view, and a
+    /// few more on each side.
+    fn rows_in_view(&self) -> std::ops::Range<usize> {
         let total = self.visible.len();
         let first = ((self.scroll_y / ROW_HEIGHT) as usize)
             .saturating_sub(OVERSCAN)
             .min(total);
         let shown = (self.viewport_height / ROW_HEIGHT).ceil() as usize + 2 * OVERSCAN;
-        let end = (first + shown).min(total);
+        first..(first + shown).min(total)
+    }
+
+    /// Asks for the pictures of the rows in view that aren't on disk or
+    /// asked for yet.
+    pub(crate) fn want_art(&mut self) {
+        let Some(apps) = self.library.clone() else { return };
+        let mut wanted = Vec::new();
+        for &i in &self.visible[self.rows_in_view()] {
+            let id = (apps[i].appid, ArtKind::Icon);
+            if !self.art.contains_key(&id) && self.art_requested.insert(id) {
+                wanted.push(id);
+            }
+        }
+        if !wanted.is_empty() {
+            self.send(steam_core::Command::WantArt(wanted));
+        }
+    }
+
+    /// Builds only the rows in view; spacers stand in for the rest so the
+    /// scrollbar still matches the full list.
+    fn virtual_list<'a>(&'a self, apps: &'a [OwnedApp]) -> Element<'a, Message> {
+        let total = self.visible.len();
+        let std::ops::Range { start: first, end } = self.rows_in_view();
 
         let rows = self.visible[first..end].iter().map(|&i| {
             let app = &apps[i];
@@ -107,6 +131,7 @@ impl App {
                     info: &self.launch_info,
                     confirming: self.confirm_uninstall == Some(app.appid),
                     hovered: self.hovered == Some(app.appid),
+                    art: &self.art,
                 },
             )
         });
@@ -132,6 +157,7 @@ struct RowState<'a> {
     /// The row asks "Uninstall?".
     confirming: bool,
     hovered: bool,
+    art: &'a ArtIndex,
 }
 
 fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
@@ -168,7 +194,7 @@ fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> 
 
     let line = container(
         row![
-            letter_tile(app),
+            app_icon(app, state.art),
             container(name).width(Fill).clip(true),
             install_controls(app, state),
         ]
@@ -185,6 +211,18 @@ fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> 
         .on_enter(Message::Hover(id, true))
         .on_exit(Message::Hover(id, false))
         .into()
+}
+
+/// The game's icon, or a stand-in until it's downloaded (or when Steam has none).
+fn app_icon<'a>(app: &'a OwnedApp, art: &ArtIndex) -> Element<'a, Message> {
+    match art.get(&(app.appid, ArtKind::Icon)) {
+        Some(path) => image(image::Handle::from_path(path))
+            .width(TILE)
+            .height(TILE)
+            .border_radius(theme::RADIUS)
+            .into(),
+        None => letter_tile(app),
+    }
 }
 
 /// A small square standing in for the game's icon: its first letter on a

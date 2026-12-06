@@ -24,6 +24,7 @@ use steam_net::{Connection, Event, cm};
 use steam_proto::{CMsgClientAccountInfo, CMsgClientLicenseList, EMsg};
 use tokio::sync::mpsc;
 
+use crate::art::{self, ArtIndex, ArtKind, ArtRequest, ArtSender};
 use crate::cache::{self, LibraryCache};
 use crate::friends::{FriendsView, Status};
 use crate::games::{Account, GameState, Games, LaunchInfo};
@@ -80,6 +81,8 @@ pub enum Command {
     Typing(u64),
     /// The window gained or lost focus. Messages notify only while it hasn't.
     WindowFocused(bool),
+    /// Pictures the UI is about to draw. Each is fetched once; see [`Update::Art`].
+    WantArt(Vec<(u32, ArtKind)>),
 }
 
 /// What the client tells the UI.
@@ -117,6 +120,9 @@ pub enum Update {
     Friends(Arc<FriendsView>),
     /// The connection dropped; the client reconnects on its own.
     Disconnected(String),
+    /// Every picture on disk so far. Asked-for pictures that aren't listed
+    /// are still downloading, or Steam doesn't have them.
+    Art(Arc<ArtIndex>),
 }
 
 /// Cloneable handle the UI uses to send commands.
@@ -145,6 +151,12 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
         .expect("library scan task");
         games.start_ipc();
         let http = cm::HttpClient::new();
+        let art = {
+            let updates = update_tx.clone();
+            art::spawn(http.clone(), move |index| {
+                let _ = updates.send(Update::Art(index));
+            })
+        };
         let client = Client {
             commands: cmd_rx,
             updates: update_tx,
@@ -154,6 +166,8 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
             installer,
             games,
             apps: Arc::default(),
+            app_index: HashMap::new(),
+            art,
         };
         client.run().await
     });
@@ -171,6 +185,9 @@ struct Client {
     games: Games,
     /// The library as last shown, for a game's launch details.
     apps: Arc<Vec<OwnedApp>>,
+    /// Where each app is in `apps`.
+    app_index: HashMap<u32, usize>,
+    art: ArtSender,
     social: Social,
 }
 
@@ -615,6 +632,7 @@ impl Client {
     }
 
     fn show_library(&mut self, apps: Vec<OwnedApp>) {
+        self.app_index = apps.iter().enumerate().map(|(i, a)| (a.appid, i)).collect();
         self.apps = Arc::new(apps);
         self.tell(Update::Library(self.apps.clone()));
         let apps = self.apps.clone();
@@ -720,6 +738,21 @@ impl Client {
                     reconnect,
                     ..Changed::default()
                 }
+            }
+            Command::WantArt(wanted) => {
+                let requests = wanted
+                    .into_iter()
+                    .filter_map(|(appid, kind)| {
+                        let app = &self.apps[*self.app_index.get(&appid)?];
+                        Some(ArtRequest {
+                            appid,
+                            kind,
+                            source: app.art.source(kind)?.to_owned(),
+                        })
+                    })
+                    .collect();
+                self.art.want(requests);
+                Changed::default()
             }
             Command::LoginWithPassword { .. }
             | Command::LoginWithQr
