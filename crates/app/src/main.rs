@@ -4,6 +4,7 @@
 //! keeps screen state, renders it, and turns button presses into commands.
 
 mod friends;
+mod grid;
 mod icons;
 mod library;
 mod login;
@@ -23,7 +24,7 @@ use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::InstallState;
 use steam_core::launch::LaunchOption;
-use steam_core::{AppKind, Command, CommandSender, OwnedApp, Update};
+use steam_core::{Command, CommandSender, OwnedApp, Update};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -61,6 +62,9 @@ enum Message {
     Logout,
     FilterChanged(String),
     ShowAllChanged(bool),
+    SetShow(library::Show),
+    SetSort(library::Sort),
+    SetView(library::View),
     Scrolled(scrollable::Viewport),
     Install(u32),
     Pause(u32),
@@ -72,7 +76,7 @@ enum Message {
     SetCompatTool(u32, String),
     Navigate(Page),
     /// The pointer entered (`true`) or left a library row.
-    Hover(u32, bool),
+    Hover(u32, library::Spot, bool),
     ToggleFriends,
     /// Show or hide the incoming friend requests.
     ToggleRequests,
@@ -117,10 +121,16 @@ struct App {
     library: Option<Arc<Vec<OwnedApp>>>,
     filter: String,
     show_all: bool,
+    show: library::Show,
+    sort: library::Sort,
+    view: library::View,
+    /// Apps that are on disk or on their way, to filter and sort by.
+    installed: HashSet<u32>,
     /// Indices into `library` that pass the filter, in display order.
     visible: Vec<usize>,
     scroll_y: f32,
     viewport_height: f32,
+    viewport_width: f32,
 
     installs: Arc<HashMap<u32, InstallState>>,
     games: Arc<HashMap<u32, GameState>>,
@@ -128,7 +138,7 @@ struct App {
     /// The app whose row asks "Uninstall?".
     confirm_uninstall: Option<u32>,
     /// The library row under the pointer.
-    hovered: Option<u32>,
+    hovered: Option<(u32, library::Spot)>,
     /// Pictures on disk.
     art: Arc<ArtIndex>,
     /// Pictures already asked for, so each is asked for once.
@@ -157,9 +167,14 @@ impl App {
             library: None,
             filter: String::new(),
             show_all: false,
+            show: library::Show::All,
+            sort: library::Sort::Name,
+            view: library::View::Grid,
+            installed: HashSet::new(),
             visible: Vec::new(),
             scroll_y: 0.0,
             viewport_height: 600.0,
+            viewport_width: 800.0,
             installs: Arc::default(),
             games: Arc::default(),
             launch_info: Arc::default(),
@@ -222,9 +237,22 @@ impl App {
                 self.show_all = show_all;
                 return self.refilter();
             }
+            Message::SetShow(show) => {
+                self.show = show;
+                return self.refilter();
+            }
+            Message::SetSort(sort) => {
+                self.sort = sort;
+                return self.refilter();
+            }
+            Message::SetView(view) => {
+                self.view = view;
+                return self.refilter();
+            }
             Message::Scrolled(viewport) => {
                 self.scroll_y = viewport.absolute_offset().y;
                 self.viewport_height = viewport.bounds().height;
+                self.viewport_width = viewport.bounds().width;
                 self.want_art();
             }
             Message::Install(appid) => self.send(Command::Install(appid)),
@@ -248,10 +276,10 @@ impl App {
                     return self.scroll_to_top();
                 }
             }
-            Message::Hover(appid, true) => self.hovered = Some(appid),
-            Message::Hover(appid, false) => {
+            Message::Hover(appid, spot, true) => self.hovered = Some((appid, spot)),
+            Message::Hover(appid, spot, false) => {
                 // Leaving one row can arrive after entering the next.
-                if self.hovered == Some(appid) {
+                if self.hovered == Some((appid, spot)) {
                     self.hovered = None;
                 }
             }
@@ -344,7 +372,13 @@ impl App {
                 }
                 self.want_art();
             }
-            Update::Installs(installs) => self.installs = installs,
+            Update::Installs(installs) => {
+                self.installs = installs;
+                if self.set_installed() {
+                    self.update_visible();
+                    self.want_art();
+                }
+            }
             Update::Games(games) => self.games = games,
             Update::LaunchInfo(info) => self.launch_info = info,
             Update::Friends(friends) => self.friends = friends,
@@ -358,21 +392,6 @@ impl App {
     fn refilter(&mut self) -> Task<Message> {
         self.update_visible();
         self.scroll_to_top()
-    }
-
-    /// Recomputes which rows pass the filter.
-    fn update_visible(&mut self) {
-        let needle = self.filter.trim().to_lowercase();
-        self.visible = match &self.library {
-            Some(apps) => apps
-                .iter()
-                .enumerate()
-                .filter(|(_, app)| self.show_all || matches!(app.kind, AppKind::Game | AppKind::Demo))
-                .filter(|(_, app)| needle.is_empty() || app.name.to_lowercase().contains(&needle))
-                .map(|(i, _)| i)
-                .collect(),
-            None => Vec::new(),
-        };
     }
 
     fn scroll_to_top(&mut self) -> Task<Message> {

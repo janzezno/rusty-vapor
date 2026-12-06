@@ -77,6 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pictures Steam doesn't have are remembered, so they aren't asked for again.
   The library cache is fetched again in full once, to learn where each game's
   pictures are.
+- Library as a grid of covers (the default; the list is one click away), with a
+  shelf of installed games on top. Games without a cover get a coloured tile with
+  their name. Hovering a cover shows its Play, Install, Pause or Stop button; badges
+  mark updates, Windows builds and running games. Filter chips (All, Installed,
+  Not installed, Tools & DLC) and a sort (A–Z, Installed first) work in both views.
 
 ### Changed
 

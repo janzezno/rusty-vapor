@@ -138,16 +138,9 @@ pub fn card(_theme: &Theme) -> container::Style {
     }
 }
 
-/// The sign-in card: raised, with a soft purple glow.
+/// The sign-in card: raised.
 pub fn login_card(theme: &Theme) -> container::Style {
-    container::Style {
-        shadow: Shadow {
-            color: Color { a: 0.35, ..ACCENT },
-            offset: Vector::new(0.0, 12.0),
-            blur_radius: 48.0,
-        },
-        ..card(theme)
-    }
+    container::Style { ..card(theme) }
 }
 
 /// Behind the sign-in screens: deep purple fading into the window colour.
@@ -237,7 +230,86 @@ pub fn tooltip(_theme: &Theme) -> container::Style {
     }
 }
 
+/// A cover standing in for art Steam doesn't have: `color` fading to dark.
+pub fn tile(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(vertical(
+            color,
+            Color {
+                r: color.r * 0.4,
+                g: color.g * 0.4,
+                b: color.b * 0.4,
+                a: 1.0,
+            },
+        )),
+        border: border::rounded(RADIUS),
+        text_color: Some(Color::WHITE),
+        ..container::Style::default()
+    }
+}
+
+/// The foot of a cover: fades from clear to dark so text and buttons read on any art.
+pub fn scrim(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(vertical(
+            Color::from_rgba(0.04, 0.03, 0.08, 0.0),
+            Color::from_rgba(0.04, 0.03, 0.08, 0.94),
+        )),
+        border: border::Border {
+            radius: border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_right: RADIUS,
+                bottom_left: RADIUS,
+            },
+            ..border::Border::default()
+        },
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
+/// The outline over a cover, in the accent colour while the pointer is on it.
+pub fn card_frame(hovered: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        border: border::rounded(RADIUS)
+            .color(if hovered { ACCENT_HOVER } else { Color::TRANSPARENT })
+            .width(2),
+        ..container::Style::default()
+    }
+}
+
+/// A label on a cover: dark, so it reads on any art.
+pub fn badge(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Color { a: 0.88, ..BG }.into()),
+        border: border::rounded(999),
+        text_color: Some(color),
+        ..container::Style::default()
+    }
+}
+
 // Buttons.
+
+/// A filter chip or a view toggle, highlighted while it is the choice.
+pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, text_color, border_color) = if selected {
+            (Color { a: 0.2, ..ACCENT }, ACCENT_HOVER, ACCENT)
+        } else if hovered {
+            (RAISED_HOVER, TEXT, BORDER)
+        } else {
+            (RAISED, MUTED, BORDER)
+        };
+        button::Style {
+            background: Some(background.into()),
+            text_color,
+            border: border::rounded(999).color(border_color).width(1),
+            ..button::Style::default()
+        }
+    }
+}
 
 fn filled(background: Background, text_color: Color, status: button::Status) -> button::Style {
     let mut style = button::Style {
@@ -273,14 +345,7 @@ pub fn play(_theme: &Theme, status: button::Status) -> button::Style {
     let background = Background::Gradient(Gradient::Linear(
         gradient::Linear::new(PI / 2.0).add_stop(0.0, from).add_stop(1.0, to),
     ));
-    button::Style {
-        shadow: Shadow {
-            color: Color { a: 0.35, ..ACCENT },
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 10.0,
-        },
-        ..filled(background, Color::WHITE, status)
-    }
+    filled(background, Color::WHITE, status)
 }
 
 /// A secondary action on a raised background.

@@ -1,8 +1,10 @@
-//! The library page: search, filters and the list of owned apps.
+//! The library page: search, filters and the list or grid of owned apps.
+
+use std::collections::HashSet;
 
 use iced::widget::{
-    Id, button, center, checkbox, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable,
-    space, text, text_input,
+    Id, button, center, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable, space, text,
+    text_input,
 };
 use iced::{Center, Color, Element, Fill};
 use steam_core::art::{ArtIndex, ArtKind};
@@ -25,19 +27,92 @@ pub fn list_id() -> Id {
     Id::new("library")
 }
 
+/// Where on the library page an app is drawn, so only the one under the
+/// pointer is highlighted when it appears twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spot {
+    List,
+    Shelf,
+    Grid,
+}
+
+/// How the library is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Grid,
+    List,
+}
+
+/// Which apps the library shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    All,
+    Installed,
+    NotInstalled,
+}
+
+impl Show {
+    const ALL: [(Show, &'static str); 3] = [
+        (Show::All, "All"),
+        (Show::Installed, "Installed"),
+        (Show::NotInstalled, "Not installed"),
+    ];
+}
+
+/// The order of the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    Name,
+    InstalledFirst,
+}
+
+impl Sort {
+    const ALL: [Sort; 2] = [Sort::Name, Sort::InstalledFirst];
+}
+
+impl std::fmt::Display for Sort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Sort::Name => "A–Z",
+            Sort::InstalledFirst => "Installed first",
+        })
+    }
+}
+
+/// Whether the app is on disk, or on its way there.
+pub fn is_installed(state: Option<&InstallState>) -> bool {
+    matches!(
+        state,
+        Some(
+            InstallState::Installed { .. }
+                | InstallState::Queued
+                | InstallState::Preparing
+                | InstallState::Downloading { .. }
+                | InstallState::Paused(_)
+        )
+    )
+}
+
 impl App {
     pub(crate) fn library_view(&self) -> Element<'_, Message> {
         let apps = self.library.as_deref().map(Vec::as_slice).unwrap_or_default();
 
         let what = if self.show_all { "items" } else { "games" };
-        let header = row![
-            page_title("Library", None),
-            space().width(Fill),
-            caps(&format!("{} {what}", self.visible.len())),
-        ]
-        .align_y(Center);
+        let mut header = row![page_title("Library", None), space().width(Fill)].align_y(Center);
+        if self.view == View::List {
+            header = header.push(caps(&format!("{} {what}", self.visible.len())));
+        }
 
-        let tools = row![
+        let view_button = |code: char, tip: &'static str, view: View| {
+            hint(
+                button(icon(code, 16))
+                    .padding(9)
+                    .style(theme::chip(self.view == view))
+                    .on_press(Message::SetView(view)),
+                tip,
+            )
+        };
+        let search = row![
             text_input("Search your library", &self.filter)
                 .on_input(Message::FilterChanged)
                 .icon(text_input::Icon {
@@ -50,15 +125,33 @@ impl App {
                 .padding([9, 12])
                 .size(14)
                 .style(theme::input),
-            checkbox(self.show_all)
-                .label("Tools, apps and DLC")
+            pick_list(Sort::ALL, Some(self.sort), Message::SetSort)
                 .text_size(theme::META)
-                .on_toggle(Message::ShowAllChanged),
+                .padding([9, 10])
+                .style(theme::select),
+            view_button(icons::GRID, "Covers", View::Grid),
+            view_button(icons::LIST, "List", View::List),
         ]
-        .spacing(16)
+        .spacing(8)
         .align_y(Center);
 
-        let list: Element<'_, Message> = if self.visible.is_empty() {
+        let mut chips = row![].spacing(8).align_y(Center);
+        for (show, label) in Show::ALL {
+            chips = chips.push(
+                button(text(label).size(theme::META).font(theme::MEDIUM))
+                    .padding([5, 14])
+                    .style(theme::chip(self.show == show))
+                    .on_press(Message::SetShow(show)),
+            );
+        }
+        chips = chips.push(space().width(8)).push(
+            button(text("Tools & DLC").size(theme::META).font(theme::MEDIUM))
+                .padding([5, 14])
+                .style(theme::chip(self.show_all))
+                .on_press(Message::ShowAllChanged(!self.show_all)),
+        );
+
+        let body: Element<'_, Message> = if self.visible.is_empty() {
             center(
                 column![
                     icon(icons::GAMEPAD, 40).style(theme::faint),
@@ -73,12 +166,14 @@ impl App {
                 .align_x(Center),
             )
             .into()
+        } else if self.view == View::Grid {
+            self.grid(apps)
         } else {
             self.virtual_list(apps)
         };
 
-        column![header, tools, list]
-            .spacing(18)
+        column![header, search, chips, body]
+            .spacing(14)
             .padding(iced::Padding {
                 top: 28.0,
                 right: 20.0,
@@ -88,8 +183,8 @@ impl App {
             .into()
     }
 
-    /// The positions in `visible` of the rows to build: those in view, and a
-    /// few more on each side.
+    /// The positions in `visible` of the list rows to build: those in view,
+    /// and a few more on each side.
     fn rows_in_view(&self) -> std::ops::Range<usize> {
         let total = self.visible.len();
         let first = ((self.scroll_y / ROW_HEIGHT) as usize)
@@ -99,13 +194,25 @@ impl App {
         first..(first + shown).min(total)
     }
 
-    /// Asks for the pictures of the rows in view that aren't on disk or
-    /// asked for yet.
+    /// Asks for the pictures of the apps in view that aren't on disk or
+    /// asked for yet: icons in the list, covers in the grid.
     pub(crate) fn want_art(&mut self) {
         let Some(apps) = self.library.clone() else { return };
+        let (kind, shown): (ArtKind, Vec<usize>) = match self.view {
+            View::List => (ArtKind::Icon, self.visible[self.rows_in_view()].to_vec()),
+            View::Grid => {
+                let layout = self.grid_layout();
+                let rows = self.grid_rows(&layout);
+                let end = (rows.end * layout.metrics.cols).min(self.visible.len());
+                let start = (rows.start * layout.metrics.cols).min(end);
+                let mut shown = layout.shelf;
+                shown.extend_from_slice(&self.visible[start..end]);
+                (ArtKind::Cover, shown)
+            }
+        };
         let mut wanted = Vec::new();
-        for &i in &self.visible[self.rows_in_view()] {
-            let id = (apps[i].appid, ArtKind::Icon);
+        for i in shown {
+            let id = (apps[i].appid, kind);
             if !self.art.contains_key(&id) && self.art_requested.insert(id) {
                 wanted.push(id);
             }
@@ -115,26 +222,72 @@ impl App {
         }
     }
 
+    /// What the grid and list rows show about an app.
+    pub(crate) fn row_state(&self, appid: u32, spot: Spot) -> RowState<'_> {
+        RowState {
+            install: self.installs.get(&appid),
+            game: self.games.get(&appid),
+            info: &self.launch_info,
+            confirming: self.confirm_uninstall == Some(appid),
+            hovered: self.hovered == Some((appid, spot)),
+            spot,
+            art: &self.art,
+        }
+    }
+
+    /// Recomputes which apps are shown, and in what order.
+    pub(crate) fn update_visible(&mut self) {
+        let needle = self.filter.trim().to_lowercase();
+        let Some(apps) = &self.library else {
+            self.visible = Vec::new();
+            return;
+        };
+        let installed = &self.installed;
+        let mut visible: Vec<usize> = apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| self.show_all || matches!(app.kind, AppKind::Game | AppKind::Demo))
+            .filter(|(_, app)| match self.show {
+                Show::All => true,
+                Show::Installed => installed.contains(&app.appid),
+                Show::NotInstalled => !installed.contains(&app.appid),
+            })
+            .filter(|(_, app)| needle.is_empty() || app.name.to_lowercase().contains(&needle))
+            .map(|(i, _)| i)
+            .collect();
+        let first = self.sort == Sort::InstalledFirst;
+        visible.sort_by_cached_key(|&i| {
+            (
+                first && !installed.contains(&apps[i].appid),
+                apps[i].name.to_lowercase(),
+            )
+        });
+        self.visible = visible;
+    }
+
+    /// Notes which apps are installed. Returns whether that changed what the
+    /// library shows.
+    pub(crate) fn set_installed(&mut self) -> bool {
+        let installed: HashSet<u32> = self
+            .installs
+            .iter()
+            .filter(|(_, state)| is_installed(Some(state)))
+            .map(|(&appid, _)| appid)
+            .collect();
+        let changed = installed != self.installed;
+        self.installed = installed;
+        changed && (self.show != Show::All || self.sort == Sort::InstalledFirst)
+    }
+
     /// Builds only the rows in view; spacers stand in for the rest so the
     /// scrollbar still matches the full list.
     fn virtual_list<'a>(&'a self, apps: &'a [OwnedApp]) -> Element<'a, Message> {
         let total = self.visible.len();
         let std::ops::Range { start: first, end } = self.rows_in_view();
 
-        let rows = self.visible[first..end].iter().map(|&i| {
-            let app = &apps[i];
-            app_row(
-                app,
-                &RowState {
-                    install: self.installs.get(&app.appid),
-                    game: self.games.get(&app.appid),
-                    info: &self.launch_info,
-                    confirming: self.confirm_uninstall == Some(app.appid),
-                    hovered: self.hovered == Some(app.appid),
-                    art: &self.art,
-                },
-            )
-        });
+        let rows = self.visible[first..end]
+            .iter()
+            .map(|&i| app_row(&apps[i], &self.row_state(apps[i].appid, Spot::List)));
         let content = column![space().height(first as f32 * ROW_HEIGHT)]
             .extend(rows)
             .push(space().height((total - end) as f32 * ROW_HEIGHT))
@@ -150,14 +303,15 @@ impl App {
 }
 
 /// What a library row shows besides the app itself.
-struct RowState<'a> {
-    install: Option<&'a InstallState>,
-    game: Option<&'a GameState>,
-    info: &'a LaunchInfo,
+pub(crate) struct RowState<'a> {
+    pub(crate) install: Option<&'a InstallState>,
+    pub(crate) game: Option<&'a GameState>,
+    pub(crate) info: &'a LaunchInfo,
     /// The row asks "Uninstall?".
-    confirming: bool,
-    hovered: bool,
-    art: &'a ArtIndex,
+    pub(crate) confirming: bool,
+    pub(crate) hovered: bool,
+    pub(crate) spot: Spot,
+    pub(crate) art: &'a ArtIndex,
 }
 
 fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
@@ -208,8 +362,8 @@ fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> 
 
     let id = app.appid;
     mouse_area(line)
-        .on_enter(Message::Hover(id, true))
-        .on_exit(Message::Hover(id, false))
+        .on_enter(Message::Hover(id, state.spot, true))
+        .on_exit(Message::Hover(id, state.spot, false))
         .into()
 }
 
@@ -246,11 +400,11 @@ fn letter_tile(app: &OwnedApp) -> Element<'_, Message> {
         .into()
 }
 
-fn small<'a>(content: impl Into<Element<'a, Message>>, message: Message) -> button::Button<'a, Message> {
+pub(crate) fn small<'a>(content: impl Into<Element<'a, Message>>, message: Message) -> button::Button<'a, Message> {
     button(content).padding([5, 12]).on_press(message)
 }
 
-fn note<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+pub(crate) fn note<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(12).style(theme::muted)
 }
 
