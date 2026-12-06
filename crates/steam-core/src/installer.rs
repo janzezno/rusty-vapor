@@ -342,39 +342,31 @@ impl Installer {
         self.states.insert(running.appid, state.clone()) != Some(state)
     }
 
-    /// Marks installed apps whose public build differs from what is on disk.
-    /// Returns whether any state changed.
-    pub async fn check_updates(&mut self, session: &Session<'_>) -> bool {
+    /// Installed apps worth checking, excluding downloads in progress.
+    pub fn appids_for_update_check(&self) -> Vec<u32> {
         let busy: HashSet<u32> = self
             .queue
             .iter()
             .copied()
             .chain(self.running.as_ref().map(|r| r.appid))
             .collect();
-        let appids: Vec<u32> = self
-            .installed
+        self.installed
             .values()
             .filter(|a| a.complete && !busy.contains(&a.appid))
             .map(|a| a.appid)
-            .collect();
-        if appids.is_empty() {
-            return false;
-        }
-        let infos = match library::app_infos(session.conn, &appids).await {
-            Ok(infos) => infos,
-            Err(err) => {
-                tracing::warn!(%err, "could not check for updates");
-                return false;
-            }
-        };
+            .collect()
+    }
+
+    /// Marks installed apps whose public build differs from what is on disk.
+    /// The caller can fetch `infos` on a separate task, keeping commands responsive.
+    pub fn apply_update_infos(&mut self, infos: &HashMap<u32, crate::vdf::Vdf>, library: &LibraryCache) -> bool {
+        let appids = self.appids_for_update_check();
         let mut changed = false;
         for appid in appids {
             let (Some(info), Some(app)) = (infos.get(&appid), self.installed.get(&appid)) else {
                 continue;
             };
-            let Some(selection) =
-                depots::select(info, Platform::current(), |id| session.library.apps.contains_key(&id))
-            else {
+            let Some(selection) = depots::select(info, Platform::current(), |id| library.apps.contains_key(&id)) else {
                 continue;
             };
             let update_available = needs_update(app, &selection);
@@ -388,6 +380,22 @@ impl Installer {
             changed |= self.states.insert(appid, state.clone()) != Some(state);
         }
         changed
+    }
+
+    #[cfg(test)]
+    pub async fn check_updates(&mut self, session: &Session<'_>) -> bool {
+        let appids = self.appids_for_update_check();
+        if appids.is_empty() {
+            return false;
+        }
+        let infos = match library::app_infos(session.conn, &appids).await {
+            Ok(infos) => infos,
+            Err(err) => {
+                tracing::warn!(%err, "could not check for updates");
+                return false;
+            }
+        };
+        self.apply_update_infos(&infos, session.library)
     }
 
     /// The state of an app that is not running or queued.

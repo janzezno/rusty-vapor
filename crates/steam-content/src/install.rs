@@ -208,14 +208,18 @@ pub async fn run(
     progress: &AtomicU64,
     mut file_done: impl FnMut(usize),
 ) -> Result<()> {
+    for (link, target) in &plan.symlinks {
+        check_link(link, target)?;
+    }
     let root = root.to_path_buf();
+    let root = blocking(move || {
+        std::fs::create_dir_all(&root)?;
+        root.canonicalize()
+    })
+    .await?;
     {
         let (root, dirs) = (root.clone(), plan.dirs.clone());
-        blocking(move || {
-            std::fs::create_dir_all(&root)?;
-            dirs.iter().try_for_each(|d| std::fs::create_dir_all(root.join(d)))
-        })
-        .await?;
+        blocking(move || dirs.iter().try_for_each(|d| safe_dir(&root, d))).await?;
     }
 
     let files: Arc<Vec<FilePlan>> = Arc::new(plan.files);
@@ -231,9 +235,10 @@ pub async fn run(
     for (i, file) in files.iter().enumerate().filter(|(_, f)| f.parts.is_empty()) {
         let (root, path, executable) = (root.clone(), file.path.clone(), file.executable);
         blocking(move || {
-            let part = part_path(&root.join(&path));
+            let target = safe_file(&root, &path, true, true)?;
+            let part = part_path(&target);
             open_part(&part, 0)?;
-            finish_file(&root.join(&path), &part, executable)
+            finish_file(&target, &part, executable)
         })
         .await?;
         file_done(files[i].index);
@@ -252,8 +257,7 @@ pub async fn run(
             let (cdn, root, files) = (cdn.clone(), root.clone(), files.clone());
             let resume = resumable[i];
             AbortOnDrop(tokio::spawn(async move {
-                let target = root.join(&files[i].path);
-                let (data, downloaded) = fetch_part(&cdn, depot_id, &key, &target, resume, part).await?;
+                let (data, downloaded) = fetch_part(&cdn, depot_id, &key, &root, &files[i].path, resume, part).await?;
                 Ok::<_, Error>((i, part.chunk().offset, data, downloaded))
             }))
         })
@@ -270,18 +274,17 @@ pub async fn run(
         }
         let file = &files[i];
         let target = root.join(&file.path);
-        let part = part_path(&target);
         let len = data.len() as u64;
         let first = !std::mem::replace(&mut started[i], true);
         let size = file.size;
+        let (write_root, file_path) = (root.clone(), file.path.clone());
         blocking(move || {
+            let target = safe_file(&write_root, &file_path, true, true)?;
+            let part = part_path(&target);
             let mut f = if first {
-                if let Some(dir) = part.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
                 open_part(&part, size)?
             } else {
-                std::fs::OpenOptions::new().write(true).open(&part)?
+                open_existing(&part, true)?
             };
             f.seek(SeekFrom::Start(offset))?;
             f.write_all(&data)
@@ -292,7 +295,12 @@ pub async fn run(
         remaining[i] -= 1;
         if remaining[i] == 0 {
             let (part, executable) = (part_path(&target), file.executable);
-            blocking(move || finish_file(&target, &part, executable)).await?;
+            let (root, path) = (root.clone(), file.path.clone());
+            blocking(move || {
+                let target = safe_file(&root, &path, false, true)?;
+                finish_file(&target, &part, executable)
+            })
+            .await?;
             file_done(file.index);
         }
     }
@@ -302,10 +310,10 @@ pub async fn run(
     let (symlinks, delete) = (plan.symlinks, plan.delete);
     blocking(move || {
         for (link, target) in &symlinks {
-            make_symlink(&root.join(link), target)?;
+            make_symlink(&safe_file(&root, link, true, true)?, target)?;
         }
         for path in &delete {
-            match std::fs::remove_file(root.join(path)) {
+            match safe_file(&root, path, false, true).and_then(std::fs::remove_file) {
                 Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
                 _ => {}
             }
@@ -323,21 +331,24 @@ async fn fetch_part(
     cdn: &CdnClient,
     depot_id: u32,
     key: &DepotKey,
-    target: &Path,
+    root: &Path,
+    path: &Path,
     resume: bool,
     part: Part,
 ) -> Result<(Vec<u8>, bool)> {
     let chunk = *part.chunk();
     let mut local = Vec::new();
     if resume {
-        local.push((part_path(target), chunk.offset));
+        local.push((true, chunk.offset));
     }
     if let Part::Copy { from, .. } = part {
-        local.push((target.to_path_buf(), from));
+        local.push((false, from));
     }
-    for (file, offset) in local {
+    for (partial, offset) in local {
+        let (root, path) = (root.to_path_buf(), path.to_path_buf());
         let read = blocking(move || {
-            let mut f = std::fs::File::open(file)?;
+            let target = safe_file(&root, &path, false, false)?;
+            let mut f = open_existing(&if partial { part_path(&target) } else { target }, false)?;
             f.seek(SeekFrom::Start(offset))?;
             let mut buf = vec![0; chunk.size as usize];
             f.read_exact(&mut buf)?;
@@ -364,17 +375,98 @@ fn part_path(target: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn open_part(part: &Path, size: u64) -> io::Result<std::fs::File> {
-    if let Some(dir) = part.parent() {
-        std::fs::create_dir_all(dir)?;
+/// Walks from the canonical install root without accepting a linked directory.
+/// A game may have left links in the folder since the previous install.
+fn safe_dir(root: &Path, relative: &Path) -> io::Result<()> {
+    let mut at = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe install path"));
+        };
+        at.push(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "linked or non-directory install path",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir(&at)?;
+            }
+            Err(err) => return Err(err),
+        }
     }
+    Ok(())
+}
+
+fn safe_file(root: &Path, relative: &Path, create_parents: bool, allow_final_link: bool) -> io::Result<PathBuf> {
+    if relative.as_os_str().is_empty() || !relative.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe install path"));
+    }
+    let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+    if create_parents {
+        safe_dir(root, parent)?;
+    } else {
+        let mut at = root.to_path_buf();
+        for component in parent.components() {
+            let Component::Normal(name) = component else {
+                unreachable!()
+            };
+            at.push(name);
+            let meta = std::fs::symlink_metadata(&at)?;
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "linked or non-directory install path",
+                ));
+            }
+        }
+    }
+    let path = root.join(relative);
+    if !allow_final_link {
+        reject_symlink(&path)?;
+    }
+    Ok(path)
+}
+
+fn reject_symlink(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "linked install file"))
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn open_existing(path: &Path, write: bool) -> io::Result<std::fs::File> {
+    reject_symlink(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(!write).write(write);
+    no_follow(&mut options);
+    options.open(path)
+}
+
+#[cfg(unix)]
+fn no_follow(options: &mut std::fs::OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.custom_flags(libc::O_NOFOLLOW);
+}
+
+#[cfg(not(unix))]
+fn no_follow(_: &mut std::fs::OpenOptions) {}
+
+fn open_part(part: &Path, size: u64) -> io::Result<std::fs::File> {
+    reject_symlink(part)?;
     // Not truncated: a stopped run's data stays for `fetch_part` to reuse.
     // Every chunk's range is written again, so nothing stale survives.
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(part)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    no_follow(&mut options);
+    let f = options.open(part)?;
     f.set_len(size)?;
     Ok(f)
 }
@@ -384,7 +476,7 @@ fn finish_file(target: &Path, part: &Path, executable: bool) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = if executable { 0o755 } else { 0o644 };
-        std::fs::set_permissions(part, std::fs::Permissions::from_mode(mode))?;
+        open_existing(part, true)?.set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     #[cfg(not(unix))]
     let _ = executable;
@@ -394,9 +486,6 @@ fn finish_file(target: &Path, part: &Path, executable: bool) -> io::Result<()> {
 fn make_symlink(link: &Path, target: &str) -> io::Result<()> {
     #[cfg(unix)]
     {
-        if let Some(dir) = link.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         match std::fs::remove_file(link) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
             _ => {}
@@ -447,6 +536,16 @@ mod tests {
             creation_time: 0,
             files,
         }
+    }
+
+    fn unused_cdn() -> Arc<CdnClient> {
+        Arc::new(CdnClient::new(
+            crate::cdn::HttpClient::new(),
+            vec![crate::CdnServer {
+                base_url: "http://127.0.0.1:9".into(),
+                load: 0.0,
+            }],
+        ))
     }
 
     #[test]
@@ -533,6 +632,81 @@ mod tests {
         assert!(link("../bin/x").is_ok());
         assert!(link("../../x").is_err());
         assert!(link("/usr/lib/libfoo.so").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_refuses_existing_linked_parent_for_writes_and_deletes() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), b"safe").unwrap();
+        symlink(&outside, root.join("redirect")).unwrap();
+
+        let new = manifest(vec![file("redirect/new", 1, vec![])]);
+        let write = plan(None, &new, &HashSet::new()).unwrap();
+        assert!(
+            run(unused_cdn(), 1, [0; 32], &root, write, &AtomicU64::new(0), |_| {})
+                .await
+                .is_err()
+        );
+        assert!(!outside.join("new").exists());
+
+        let old = manifest(vec![file("redirect/keep", 1, vec![])]);
+        let delete = plan(Some(&old), &manifest(vec![]), &HashSet::new()).unwrap();
+        assert!(
+            run(unused_cdn(), 1, [0; 32], &root, delete, &AtomicU64::new(0), |_| {})
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"safe");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_refuses_linked_partial_file() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = dir.path().join("keep");
+        std::fs::write(&outside, b"safe").unwrap();
+        symlink(&outside, root.join("f.rvpart")).unwrap();
+
+        let new = manifest(vec![file("f", 1, vec![])]);
+        let plan = plan(None, &new, &HashSet::new()).unwrap();
+        assert!(
+            run(unused_cdn(), 1, [0; 32], &root, plan, &AtomicU64::new(0), |_| {})
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(outside).unwrap(), b"safe");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_replaces_a_link_at_the_final_file_without_following_it() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("game");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = dir.path().join("keep");
+        std::fs::write(&outside, b"safe").unwrap();
+        symlink(&outside, root.join("f")).unwrap();
+
+        let new = manifest(vec![file("f", 1, vec![])]);
+        let plan = plan(None, &new, &HashSet::new()).unwrap();
+        run(unused_cdn(), 1, [0; 32], &root, plan, &AtomicU64::new(0), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"safe");
+        assert_eq!(std::fs::read(root.join("f")).unwrap(), b"");
     }
 
     /// A half-done `.rvpart` from a stopped run: its chunks are reused, so the

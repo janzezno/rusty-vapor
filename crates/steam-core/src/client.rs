@@ -21,8 +21,10 @@ use std::time::Duration;
 use steam_auth::store::{self, SavedLogin};
 use steam_auth::{AuthSession, CodeKind, Confirmation, Tokens};
 use steam_net::{Connection, Event, cm};
+use steam_proto::c_msg_client_license_list::License;
 use steam_proto::{CMsgClientAccountInfo, CMsgClientLicenseList, EMsg};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::art::{self, ArtIndex, ArtKind, ArtRequest, ArtSender};
 use crate::cache::{self, LibraryCache};
@@ -201,6 +203,21 @@ struct Online {
     library: LibraryCache,
     /// The UI already shows `library`.
     library_shown: bool,
+}
+
+type LibraryRefresh = (LibraryCache, steam_net::Result<bool>);
+
+fn start_library_refresh(tasks: &mut JoinSet<LibraryRefresh>, pending: &mut Option<Vec<License>>, online: &Online) {
+    if !tasks.is_empty() {
+        return;
+    }
+    let Some(licenses) = pending.take() else { return };
+    let conn = online.conn.clone();
+    let mut cache = online.library.clone();
+    tasks.spawn(async move {
+        let result = library::refresh(&conn, &licenses, &mut cache).await;
+        (cache, result)
+    });
 }
 
 enum Ended {
@@ -521,6 +538,12 @@ impl Client {
         progress_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut friends_tick = tokio::time::interval(FRIENDS_INTERVAL);
         friends_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // A new license list supersedes one waiting behind the current fetch.
+        // JoinSet aborts in-flight work when this online session ends.
+        let mut refreshes = JoinSet::<LibraryRefresh>::new();
+        let mut pending_licenses = None;
+        let mut update_checks = JoinSet::new();
+        let mut license_revision = 0u64;
 
         loop {
             tokio::select! {
@@ -534,20 +557,10 @@ impl Client {
                                 continue;
                             }
                         };
-                        match library::refresh(&online.conn, &licenses, &mut online.library).await {
-                            Ok(changed) => {
-                                if changed || !online.library_shown {
-                                    online.library_shown = true;
-                                    self.show_library(online.library.apps());
-                                }
-                                save_cache(&online.account_name, &online.library).await;
-                                if self.installer.check_updates(&session(&online, &self.http)).await {
-                                    self.tell_installs();
-                                }
-                            }
-                            // Whatever is on screen (the cached library, if any) stays.
-                            Err(err) => tracing::warn!(%err, "could not load library"),
-                        }
+                        license_revision = license_revision.wrapping_add(1);
+                        update_checks.abort_all();
+                        pending_licenses = Some(licenses);
+                        start_library_refresh(&mut refreshes, &mut pending_licenses, &online);
                     }
                     Some(Event::Packet(packet)) if packet.emsg == EMsg::ClientAccountInfo => {
                         match packet.decode_body::<CMsgClientAccountInfo>() {
@@ -570,6 +583,53 @@ impl Client {
                     }
                     Some(Event::Disconnected) | None => return Ended::Disconnected,
                 },
+                result = refreshes.join_next(), if !refreshes.is_empty() => {
+                    match result {
+                        Some(Ok((cache, result))) => {
+                            // Keep partial work after a failed fetch. Its change number
+                            // advances only when the whole refresh succeeds.
+                            online.library = cache;
+                            match result {
+                                Ok(changed) => {
+                                    if changed || !online.library_shown {
+                                        online.library_shown = true;
+                                        self.show_library(online.library.apps());
+                                    }
+                                    save_cache(&online.account_name, &online.library).await;
+                                    if pending_licenses.is_none() {
+                                        let appids = self.installer.appids_for_update_check();
+                                        if !appids.is_empty() {
+                                            let conn = online.conn.clone();
+                                            let revision = license_revision;
+                                            update_checks.spawn(async move {
+                                                (revision, library::app_infos(&conn, &appids).await)
+                                            });
+                                        }
+                                    }
+                                }
+                                // Whatever is on screen (the cached library, if any) stays.
+                                Err(err) => tracing::warn!(%err, "could not load library"),
+                            }
+                        }
+                        Some(Err(err)) => tracing::warn!(%err, "library refresh task failed"),
+                        None => {}
+                    }
+                    start_library_refresh(&mut refreshes, &mut pending_licenses, &online);
+                }
+                result = update_checks.join_next(), if !update_checks.is_empty() => {
+                    match result {
+                        Some(Ok((revision, Ok(infos)))) if revision == license_revision && refreshes.is_empty() => {
+                            if self.installer.apply_update_infos(&infos, &online.library) {
+                                self.tell_installs();
+                            }
+                        }
+                        Some(Ok((revision, Err(err)))) if revision == license_revision => {
+                            tracing::warn!(%err, "could not check for updates")
+                        }
+                        Some(Err(err)) if !err.is_cancelled() => tracing::warn!(%err, "update check task failed"),
+                        _ => {}
+                    }
+                }
                 cmd = self.commands.recv() => match cmd {
                     None => {
                         online.conn.disconnect();

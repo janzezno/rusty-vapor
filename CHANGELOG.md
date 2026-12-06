@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Installing or updating a game refuses existing linked directories that would
+  lead writes or deletes outside its library folder, and refuses linked partial
+  download files.
+- Library and update checks run without holding up game, download and social
+  commands while Steam responds.
+
 ### Added
 
 - Connection to Steam CM servers over WebSocket, with server discovery and heartbeats
