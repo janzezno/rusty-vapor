@@ -2,6 +2,9 @@
 //!
 //! It owns the connection and walks through: saved login → (or) interactive
 //! login → online. The UI only sends [`Command`]s and renders [`Update`]s.
+//!
+//! The library is kept in a [`LibraryCache`] on disk: a saved login shows the
+//! cached library before connecting, and once online only changes are fetched.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +15,7 @@ use steam_net::{Connection, Event, cm};
 use steam_proto::{CMsgClientLicenseList, EMsg};
 use tokio::sync::mpsc;
 
+use crate::cache::{self, LibraryCache};
 use crate::library::{self, OwnedApp};
 
 /// What the UI asks the client to do.
@@ -75,6 +79,7 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
         commands: cmd_rx,
         updates: update_tx,
         device: device_name(),
+        http: cm::HttpClient::new(),
     };
     tokio::spawn(client.run());
     (CommandSender(cmd_tx), update_rx)
@@ -86,6 +91,7 @@ struct Client {
     commands: mpsc::UnboundedReceiver<Command>,
     updates: mpsc::UnboundedSender<Update>,
     device: String,
+    http: cm::HttpClient,
 }
 
 /// A logged-on connection.
@@ -93,10 +99,14 @@ struct Online {
     conn: Connection,
     events: mpsc::UnboundedReceiver<Event>,
     account_name: String,
+    library: LibraryCache,
+    /// The UI already shows `library`.
+    library_shown: bool,
 }
 
 enum Ended {
-    Logout,
+    /// The user signed out of this account.
+    Logout(String),
     Disconnected,
     /// The UI went away.
     Quit,
@@ -127,11 +137,7 @@ impl Client {
             };
             match self.stay_online(online).await {
                 Ended::Quit => return,
-                Ended::Logout => {
-                    if let Err(err) = tokio::task::spawn_blocking(store::clear).await.expect("keyring task") {
-                        tracing::warn!(%err, "could not clear saved login");
-                    }
-                }
+                Ended::Logout(account) => forget(account).await,
                 Ended::Disconnected => {
                     self.tell(Update::Disconnected("Connection lost. Reconnecting…".into()));
                     tokio::time::sleep(RECONNECT_DELAY).await;
@@ -151,10 +157,17 @@ impl Client {
             }
         };
 
+        // Show the library from last time while we connect.
+        let library = load_cache(&saved.account_name).await;
+        let library_shown = !library.is_empty();
+        if library_shown {
+            self.tell(Update::Library(Arc::new(library.apps())));
+        }
+
         loop {
             self.tell(Update::Busy(format!("Signing in as {}…", saved.account_name)));
             let attempt = async {
-                let (conn, events) = connect().await?;
+                let (conn, events) = connect(&self.http).await?;
                 steam_auth::logon(&conn, &saved.account_name, &saved.refresh_token, &self.device).await?;
                 Ok::<_, steam_auth::Error>((conn, events))
             }
@@ -165,6 +178,8 @@ impl Client {
                         conn,
                         events,
                         account_name: saved.account_name,
+                        library,
+                        library_shown,
                     });
                 }
                 Err(err) if is_transient(&err) => {
@@ -176,7 +191,7 @@ impl Client {
                         cmd = self.commands.recv() => match cmd {
                             None => return Err(Offline::Quit),
                             Some(Command::Logout) => {
-                                let _ = tokio::task::spawn_blocking(store::clear).await;
+                                forget(saved.account_name).await;
                                 return Err(Offline::NeedLogin(None));
                             }
                             Some(_) => {}
@@ -216,7 +231,7 @@ impl Client {
     /// `Ok(None)`: cancelled. `Err(Some(msg))`: failed. `Err(None)`: UI went away.
     async fn password_login(&mut self, account: &str, password: &str) -> Result<Option<Online>, Option<String>> {
         self.tell(Update::Busy("Signing in…".into()));
-        let (conn, events) = connect().await.map_err(|e| Some(describe(&e)))?;
+        let (conn, events) = connect(&self.http).await.map_err(|e| Some(describe(&e)))?;
         let session = AuthSession::with_credentials(&conn, account, password, &self.device, None)
             .await
             .map_err(|e| Some(describe(&e)))?;
@@ -225,7 +240,7 @@ impl Client {
 
     async fn qr_login(&mut self) -> Result<Option<Online>, Option<String>> {
         self.tell(Update::Busy("Preparing QR code…".into()));
-        let (conn, events) = connect().await.map_err(|e| Some(describe(&e)))?;
+        let (conn, events) = connect(&self.http).await.map_err(|e| Some(describe(&e)))?;
         let session = AuthSession::with_qr(&conn, &self.device)
             .await
             .map_err(|e| Some(describe(&e)))?;
@@ -315,10 +330,14 @@ impl Client {
         steam_auth::logon(&conn, &tokens.account_name, &tokens.refresh_token, &self.device)
             .await
             .map_err(|e| Some(describe(&e)))?;
+        // Normally gone after a sign-out, but kept if the keyring failed.
+        let library = load_cache(&tokens.account_name).await;
         Ok(Some(Online {
             conn,
             events,
             account_name: tokens.account_name,
+            library,
+            library_shown: false,
         }))
     }
 
@@ -341,8 +360,15 @@ impl Client {
                                 continue;
                             }
                         };
-                        match library::load(&online.conn, &licenses).await {
-                            Ok(apps) => self.tell(Update::Library(Arc::new(apps))),
+                        match library::refresh(&online.conn, &licenses, &mut online.library).await {
+                            Ok(changed) => {
+                                if changed || !online.library_shown {
+                                    online.library_shown = true;
+                                    self.tell(Update::Library(Arc::new(online.library.apps())));
+                                }
+                                save_cache(&online.account_name, &online.library).await;
+                            }
+                            // Whatever is on screen (the cached library, if any) stays.
                             Err(err) => tracing::warn!(%err, "could not load library"),
                         }
                     }
@@ -361,7 +387,7 @@ impl Client {
                     }
                     Some(Command::Logout) => {
                         online.conn.disconnect();
-                        return Ended::Logout;
+                        return Ended::Logout(online.account_name);
                     }
                     Some(_) => {}
                 },
@@ -370,9 +396,39 @@ impl Client {
     }
 }
 
-async fn connect() -> Result<(Connection, mpsc::UnboundedReceiver<Event>), steam_auth::Error> {
-    let http = cm::HttpClient::new();
-    let servers = cm::fetch_servers(&http, 0).await?;
+/// Forgets the saved login and the cached library of `account`.
+async fn forget(account: String) {
+    let cleared = tokio::task::spawn_blocking(move || (store::clear(), cache::clear(&account)))
+        .await
+        .expect("sign-out task");
+    if let Err(err) = cleared.0 {
+        tracing::warn!(%err, "could not clear saved login");
+    }
+    if let Err(err) = cleared.1 {
+        tracing::warn!(%err, "could not delete library cache");
+    }
+}
+
+async fn load_cache(account: &str) -> LibraryCache {
+    let account = account.to_owned();
+    tokio::task::spawn_blocking(move || cache::load(&account))
+        .await
+        .expect("cache task")
+        .unwrap_or_default()
+}
+
+async fn save_cache(account: &str, library: &LibraryCache) {
+    let (account, library) = (account.to_owned(), library.clone());
+    let saved = tokio::task::spawn_blocking(move || cache::save(&account, &library))
+        .await
+        .expect("cache task");
+    if let Err(err) = saved {
+        tracing::warn!(%err, "could not save library cache");
+    }
+}
+
+async fn connect(http: &cm::HttpClient) -> Result<(Connection, mpsc::UnboundedReceiver<Event>), steam_auth::Error> {
+    let servers = cm::fetch_servers(http, 0).await?;
     let mut last_err = steam_net::Error::NoServers;
     for server in servers.iter().take(3) {
         match Connection::connect(server).await {

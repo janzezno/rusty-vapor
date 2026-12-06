@@ -189,12 +189,20 @@ impl App {
             Update::QrCode(url) => self.screen = Screen::Qr(qr_code::Data::new(url).ok()),
             Update::LoggedOn { account_name, .. } => {
                 self.signed_in_as = Some(account_name);
-                self.screen = Screen::Busy("Loading your library…".into());
+                // A cached library may already be on screen; keep it.
+                if !matches!(self.screen, Screen::Library) {
+                    self.screen = Screen::Busy("Loading your library…".into());
+                }
             }
             Update::Library(apps) => {
+                let first = !matches!(self.screen, Screen::Library);
                 self.library = Some(apps);
                 self.screen = Screen::Library;
-                return self.refilter();
+                // A refresh keeps the scroll position; a new list starts at the top.
+                self.update_visible();
+                if first {
+                    return self.scroll_to_top();
+                }
             }
             Update::Disconnected(text) => self.banner = Some(text),
         }
@@ -203,6 +211,12 @@ impl App {
 
     /// Recomputes which rows are shown and jumps back to the top.
     fn refilter(&mut self) -> Task<Message> {
+        self.update_visible();
+        self.scroll_to_top()
+    }
+
+    /// Recomputes which rows pass the filter.
+    fn update_visible(&mut self) {
         let needle = self.filter.trim().to_lowercase();
         self.visible = match &self.library {
             Some(apps) => apps
@@ -214,6 +228,9 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
+    }
+
+    fn scroll_to_top(&mut self) -> Task<Message> {
         self.scroll_y = 0.0;
         operation::snap_to(Self::library_id(), scrollable::RelativeOffset::START)
     }

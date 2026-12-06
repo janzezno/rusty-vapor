@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Login with password and Steam Guard (email code, mobile code or mobile approval), or by QR code
 - Saved login in the OS keyring
 - Desktop app with sign-in screens and a searchable game library
+- Library cache on disk: the library from last time shows at once on start, even
+  offline, and only packages and apps that changed since are fetched again.
+  Signing out deletes it.
 
 ### Changed
 

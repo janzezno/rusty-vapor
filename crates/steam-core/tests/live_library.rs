@@ -2,6 +2,7 @@
 //! of Steam's dedicated-server tools.
 //! `cargo test -p steam-core -- --ignored --nocapture`
 
+use steam_core::cache::LibraryCache;
 use steam_core::library;
 use steam_net::{Connection, PROTOCOL_VERSION, SteamId, cm};
 use steam_proto::CMsgClientLogon;
@@ -37,13 +38,33 @@ async fn anonymous_library_loads() {
     }];
     eprintln!("{} license(s)", licenses.len());
 
-    let apps = library::load(&conn, &licenses).await.expect("library");
-    eprintln!("{} apps, e.g.:", apps.len());
+    let mut cache = LibraryCache::default();
+    let changed = library::refresh(&conn, &licenses, &mut cache).await.expect("library");
+    assert!(changed, "first refresh fills the cache");
+    assert!(cache.change_number > 0, "PICS change number recorded");
+    let apps = cache.apps();
+    eprintln!("{} apps at change {}, e.g.:", apps.len(), cache.change_number);
     for app in apps.iter().take(8) {
         eprintln!("  {:>8}  {:?}  {}", app.appid, app.kind, app.name);
     }
     assert!(!apps.is_empty());
     let named = apps.iter().filter(|a| !a.name.starts_with("App ")).count();
     assert!(named * 2 > apps.len(), "most apps should have real names");
+
+    // Second refresh: only what changed in the last moments, normally nothing.
+    let before = cache.clone();
+    let changed = library::refresh(&conn, &licenses, &mut cache)
+        .await
+        .expect("second refresh");
+    eprintln!("second refresh changed: {changed}");
+    assert_eq!(cache.apps.len(), before.apps.len());
+    assert!(cache.change_number >= before.change_number);
+
+    // Pretend the cache is older: the apps changed since then are fetched again.
+    cache.change_number -= 300;
+    library::refresh(&conn, &licenses, &mut cache)
+        .await
+        .expect("refresh from an older change number");
+    assert_eq!(cache.apps.len(), before.apps.len());
     conn.disconnect();
 }

@@ -1,6 +1,6 @@
 [package]
 name = "steam-core"
-description = "Background client for rusty-vapor: sign-in, reconnects, library loading"
+description = "Background client for rusty-vapor: sign-in, reconnects, library loading and caching"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

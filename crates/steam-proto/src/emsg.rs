@@ -47,6 +47,8 @@ emsgs! {
     ClientLicenseList = 780,
     ClientServerUnavailable = 5500,
     ClientLogon = 5514,
+    ClientPICSChangesSinceRequest = 8901,
+    ClientPICSChangesSinceResponse = 8902,
     ClientPICSProductInfoRequest = 8903,
     ClientPICSProductInfoResponse = 8904,
     ClientPICSAccessTokenRequest = 8905,

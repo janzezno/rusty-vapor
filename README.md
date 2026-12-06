@@ -21,8 +21,10 @@ Early. Working today:
 - Login with password + Steam Guard (email or mobile code, mobile approval) or QR code
 - Remembering the login in the OS keyring
 - Desktop app (`cargo run -p app --release`): sign-in screens and a searchable game library
+- Library cache: the library shows at once on start (offline too), and only
+  what changed since last time is fetched from Steam
 
-Next: caching the library between starts, then installing games.
+Next: installing games.
 
 ## Layout
 
@@ -31,7 +33,7 @@ Next: caching the library between starts, then installing games.
 | `steam-proto` | Message types generated from the vendored `.proto` files |
 | `steam-net` | Server discovery, packet framing, connection, request/response matching |
 | `steam-auth` | Login flow and token storage |
-| `steam-core` | Background client task (sign-in, reconnects), library loading, VDF parser |
+| `steam-core` | Background client task (sign-in, reconnects), library loading and cache, VDF parser |
 | `app` | The iced desktop app (binary `rusty-vapor`) |
 
 ## Building and running
