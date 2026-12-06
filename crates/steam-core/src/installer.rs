@@ -6,6 +6,8 @@
 //! [`crate::installs`]) and the next run carries on from there.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,6 +47,41 @@ pub enum InstallState {
 /// How often unfinished-install progress is written to disk.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
+fn load_bandwidth_limit() -> u64 {
+    let Some(path) = crate::dirs::app_data_dir().map(|dir| dir.join("bandwidth_limit")) else {
+        return 0;
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match text.trim().parse() {
+            Ok(limit) => limit,
+            Err(err) => {
+                tracing::warn!(%err, path = %path.display(), "invalid bandwidth limit");
+                0
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => {
+            tracing::warn!(%err, path = %path.display(), "could not read bandwidth limit");
+            0
+        }
+    }
+}
+
+fn write_bandwidth_limit(path: &Path, bytes_per_sec: u64) -> std::io::Result<()> {
+    std::fs::create_dir_all(path.parent().expect("bandwidth limit has a parent"))?;
+    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        write!(file, "{bytes_per_sec}")?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 /// Everything an install job needs from the online session.
 pub(crate) struct Session<'a> {
     pub conn: &'a Connection,
@@ -60,6 +97,7 @@ pub(crate) struct Installer {
     states: HashMap<u32, InstallState>,
     queue: VecDeque<u32>,
     running: Option<Running>,
+    bandwidth_limit: Arc<AtomicU64>,
 }
 
 struct Running {
@@ -99,7 +137,23 @@ impl Installer {
             states,
             queue: VecDeque::new(),
             running: None,
+            bandwidth_limit: Arc::new(AtomicU64::new(load_bandwidth_limit())),
         }
+    }
+
+    pub fn bandwidth_limit(&self) -> u64 {
+        self.bandwidth_limit.load(Ordering::Relaxed)
+    }
+
+    pub async fn set_bandwidth_limit(&self, bytes_per_sec: u64) -> std::io::Result<()> {
+        let path = crate::dirs::app_data_dir()
+            .ok_or_else(|| std::io::Error::other("No data folder is available"))?
+            .join("bandwidth_limit");
+        tokio::task::spawn_blocking(move || write_bandwidth_limit(&path, bytes_per_sec))
+            .await
+            .map_err(std::io::Error::other)??;
+        self.bandwidth_limit.store(bytes_per_sec, Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn states(&self) -> Arc<HashMap<u32, InstallState>> {
@@ -261,6 +315,7 @@ impl Installer {
             owned: Arc::new(session.library.apps.keys().copied().collect()),
             previous: self.installed.get(&appid).cloned(),
             counters: counters.clone(),
+            bandwidth_limit: self.bandwidth_limit.clone(),
         };
         tracing::info!(appid, "install started");
         self.states.insert(appid, InstallState::Preparing);
@@ -477,7 +532,7 @@ impl From<steam_content::Error> for JobError {
         use steam_content::Error as E;
         match err {
             E::Net(err) => err.into(),
-            E::Http(_) | E::HttpStatus(_) | E::NoServers => JobError {
+            E::Http(_) | E::HttpStatus(_) | E::Timeout | E::NoServers => JobError {
                 message: format!("Download trouble ({err}); install again to continue"),
                 transient: true,
             },
@@ -504,6 +559,7 @@ struct Job {
     owned: Arc<HashSet<u32>>,
     previous: Option<InstalledApp>,
     counters: Arc<Counters>,
+    bandwidth_limit: Arc<AtomicU64>,
 }
 
 /// One depot's share of a job.
@@ -571,7 +627,8 @@ impl Job {
         lib.write_acf(&app)?;
 
         let servers = cdn::servers(conn, self.cell_id, appid).await?;
-        let cdn = Arc::new(CdnClient::new(self.http.clone(), servers));
+        let cdn =
+            Arc::new(CdnClient::new(self.http.clone(), servers).with_bandwidth_limit(self.bandwidth_limit.clone()));
 
         // Manifests and plans first, so the total size is known up front.
         let mut work = Vec::new();
@@ -716,6 +773,15 @@ mod tests {
     use super::*;
     use crate::depots::DepotRef;
 
+    #[test]
+    fn bandwidth_limit_replaces_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bandwidth_limit");
+        write_bandwidth_limit(&path, 1_100_000).unwrap();
+        write_bandwidth_limit(&path, 70_000).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "70000");
+    }
+
     fn app(depots: &[(u32, u64)]) -> InstalledApp {
         InstalledApp {
             appid: 1,
@@ -795,6 +861,7 @@ mod tests {
             states: HashMap::new(),
             queue: VecDeque::new(),
             running: None,
+            bandwidth_limit: Arc::new(AtomicU64::new(0)),
         };
         let mut cache = LibraryCache::default();
         cache.apps.insert(

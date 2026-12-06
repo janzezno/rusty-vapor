@@ -1,7 +1,8 @@
 //! Content servers (the CDN) and fetching manifests and chunks from them.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use steam_net::Connection;
@@ -18,6 +19,8 @@ pub type HttpClient = reqwest::Client;
 /// How often one request is tried, moving to the next server each time.
 const ATTEMPTS: usize = 5;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Recheck the live setting frequently while pacing a response.
+const PACE: Duration = Duration::from_millis(50);
 /// Requests are spread over this many of the least loaded servers.
 const SPREAD: usize = 4;
 
@@ -75,6 +78,15 @@ pub struct CdnClient {
     http: HttpClient,
     servers: Vec<CdnServer>,
     next: AtomicUsize,
+    bytes_per_sec: Arc<AtomicU64>,
+    rate: tokio::sync::Mutex<RateState>,
+    slow_request: tokio::sync::Semaphore,
+}
+
+struct RateState {
+    last: Instant,
+    available: f64,
+    limit: u64,
 }
 
 impl CdnClient {
@@ -84,7 +96,20 @@ impl CdnClient {
             http,
             servers,
             next: AtomicUsize::new(0),
+            bytes_per_sec: Arc::new(AtomicU64::new(0)),
+            rate: tokio::sync::Mutex::new(RateState {
+                last: Instant::now(),
+                available: 0.0,
+                limit: 0,
+            }),
+            slow_request: tokio::sync::Semaphore::new(1),
         }
+    }
+
+    /// Share a live bandwidth setting with the installer.
+    pub fn with_bandwidth_limit(mut self, bytes_per_sec: Arc<AtomicU64>) -> Self {
+        self.bytes_per_sec = bytes_per_sec;
+        self
     }
 
     /// A manifest, as served (zipped). `request_code` comes from
@@ -122,11 +147,88 @@ impl CdnClient {
     }
 
     async fn fetch(&self, url: &str) -> Result<Bytes> {
-        let response = self.http.get(url).timeout(REQUEST_TIMEOUT).send().await?;
+        // At low speeds, one response at a time keeps the other CDN
+        // connections from sitting idle while they wait for shared capacity.
+        let limit = self.bytes_per_sec.load(Ordering::Relaxed);
+        let _slow_request = if limit > 0 && limit < 1_000_000 {
+            Some(self.slow_request.acquire().await.expect("semaphore is never closed"))
+        } else {
+            None
+        };
+        let response = tokio::time::timeout(REQUEST_TIMEOUT, self.http.get(url).send())
+            .await
+            .map_err(|_| Error::Timeout)??;
         let status = response.status();
         if !status.is_success() {
             return Err(Error::HttpStatus(status.as_u16()));
         }
-        Ok(response.bytes().await?)
+        let mut response = response;
+        let mut body = Vec::new();
+        while let Some(chunk) = tokio::time::timeout(REQUEST_TIMEOUT, response.chunk())
+            .await
+            .map_err(|_| Error::Timeout)??
+        {
+            self.pace(chunk.len()).await;
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Bytes::from(body))
+    }
+
+    async fn pace(&self, bytes: usize) {
+        let mut remaining = bytes as f64;
+        while remaining > 0.0 {
+            let limit = self.bytes_per_sec.load(Ordering::Relaxed);
+            if limit == 0 {
+                return;
+            }
+            let mut rate = self.rate.lock().await;
+            let now = Instant::now();
+            if rate.limit != limit {
+                rate.limit = limit;
+                rate.available = 0.0;
+                rate.last = now;
+            }
+            let elapsed = now.duration_since(rate.last).as_secs_f64();
+            // A small burst avoids per-byte sleeps while keeping the aggregate
+            // response rate close to the configured cap.
+            let burst = (limit as f64 * PACE.as_secs_f64()).max(16_384.0);
+            rate.available = (rate.available + elapsed * limit as f64).min(burst);
+            rate.last = now;
+            let permitted = remaining.min(rate.available);
+            remaining -= permitted;
+            rate.available -= permitted;
+            drop(rate);
+            if remaining > 0.0 {
+                tokio::time::sleep(PACE).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn removing_limit_releases_a_waiting_chunk() {
+        let limit = Arc::new(AtomicU64::new(1));
+        let client = Arc::new(
+            CdnClient::new(
+                HttpClient::new(),
+                vec![CdnServer {
+                    base_url: "http://unused".into(),
+                    load: 0.0,
+                }],
+            )
+            .with_bandwidth_limit(limit.clone()),
+        );
+        let task = tokio::spawn(async move { client.pace(1_000).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished());
+        limit.store(0, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

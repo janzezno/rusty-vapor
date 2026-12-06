@@ -30,6 +30,8 @@ pub enum Error {
     Http(#[from] reqwest::Error),
     #[error("content server answered HTTP {0}")]
     HttpStatus(u16),
+    #[error("content server timed out")]
+    Timeout,
     #[error("protobuf decode error: {0}")]
     Decode(#[from] prost::DecodeError),
     #[error("{0}")]

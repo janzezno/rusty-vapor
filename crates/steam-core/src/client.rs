@@ -34,6 +34,7 @@ use crate::installer::{InstallState, Installer, Session};
 use crate::launch::LaunchOption;
 use crate::library::{self, OwnedApp};
 use crate::social::Social;
+use crate::stats;
 
 /// What the UI asks the client to do.
 #[derive(Debug, Clone)]
@@ -85,6 +86,13 @@ pub enum Command {
     WindowFocused(bool),
     /// Pictures the UI is about to draw. Each is fetched once; see [`Update::Art`].
     WantArt(Vec<(u32, ArtKind)>),
+    /// Fetch this game's achievement schema and the player's unlocks.
+    WantAchievements {
+        appid: u32,
+        request_id: u64,
+    },
+    /// Zero removes the cap. The value is bytes per second.
+    SetBandwidthLimit(u64),
 }
 
 /// What the client tells the UI.
@@ -125,6 +133,15 @@ pub enum Update {
     /// Every picture on disk so far. Asked-for pictures that aren't listed
     /// are still downloading, or Steam doesn't have them.
     Art(Arc<ArtIndex>),
+    Achievements {
+        appid: u32,
+        request_id: u64,
+        result: Result<Vec<game_ipc::Achievement>, String>,
+    },
+    BandwidthLimit {
+        bytes_per_sec: u64,
+        error: Option<String>,
+    },
 }
 
 /// Cloneable handle the UI uses to send commands.
@@ -245,6 +262,10 @@ impl Client {
 
     async fn run(mut self) {
         self.tell_installs();
+        self.tell(Update::BandwidthLimit {
+            bytes_per_sec: self.installer.bandwidth_limit(),
+            error: None,
+        });
         let installed = self.installer.ready_dirs();
         self.games.check_steamworks(installed).await;
         self.tell(Update::LaunchInfo(self.games.info()));
@@ -543,6 +564,8 @@ impl Client {
         let mut refreshes = JoinSet::<LibraryRefresh>::new();
         let mut pending_licenses = None;
         let mut update_checks = JoinSet::new();
+        let mut achievement_fetches = JoinSet::new();
+        let mut achievement_tasks = HashMap::new();
         let mut license_revision = 0u64;
 
         loop {
@@ -630,6 +653,26 @@ impl Client {
                         _ => {}
                     }
                 }
+                result = achievement_fetches.join_next_with_id(), if !achievement_fetches.is_empty() => {
+                    match result {
+                        Some(Ok((task_id, result))) => {
+                            if let Some((appid, request_id)) = achievement_tasks.remove(&task_id) {
+                                self.tell(Update::Achievements { appid, request_id, result });
+                            }
+                        }
+                        Some(Err(err)) => {
+                            if let Some((appid, request_id)) = achievement_tasks.remove(&err.id()) {
+                                self.tell(Update::Achievements {
+                                    appid,
+                                    request_id,
+                                    result: Err("Could not load achievements. Try refreshing.".into()),
+                                });
+                            }
+                            tracing::warn!(%err, "achievement fetch task failed");
+                        }
+                        None => {}
+                    }
+                }
                 cmd = self.commands.recv() => match cmd {
                     None => {
                         online.conn.disconnect();
@@ -638,6 +681,21 @@ impl Client {
                     Some(Command::Logout) => {
                         online.conn.disconnect();
                         return Ended::Logout(online.account_name);
+                    }
+                    Some(Command::WantAchievements { appid, request_id }) => {
+                        let conn = online.conn.clone();
+                        let task = achievement_fetches.spawn(async move {
+                            tokio::time::timeout(ACHIEVEMENT_TIMEOUT, stats::fetch(&conn, appid, "english"))
+                                .await
+                                .map_err(|_| "Steam did not answer. Try refreshing.".to_owned())
+                                .and_then(|result| result.map_err(|err| err.to_string()))
+                                .and_then(|got| {
+                                    (got.stats.eresult == game_ipc::RESULT_OK)
+                                        .then_some(got.stats.achievements)
+                                        .ok_or_else(|| format!("Steam returned error {}", got.stats.eresult))
+                                })
+                        });
+                        achievement_tasks.insert(task.id(), (appid, request_id));
                     }
                     Some(command) => {
                         let changed = self.on_command(command, Some(&online.conn)).await;
@@ -681,6 +739,7 @@ impl Client {
 
 /// How often install progress goes to the UI.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+const ACHIEVEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often friends changes go to the UI, at most.
 const FRIENDS_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -812,6 +871,27 @@ impl Client {
                     })
                     .collect();
                 self.art.want(requests);
+                Changed::default()
+            }
+            Command::WantAchievements { appid, request_id } => {
+                self.tell(Update::Achievements {
+                    appid,
+                    request_id,
+                    result: Err("Connect to Steam to see achievements.".into()),
+                });
+                Changed::default()
+            }
+            Command::SetBandwidthLimit(bytes_per_sec) => {
+                let error = self
+                    .installer
+                    .set_bandwidth_limit(bytes_per_sec)
+                    .await
+                    .err()
+                    .map(|err| err.to_string());
+                self.tell(Update::BandwidthLimit {
+                    bytes_per_sec: self.installer.bandwidth_limit(),
+                    error,
+                });
                 Changed::default()
             }
             Command::LoginWithPassword { .. }

@@ -28,6 +28,7 @@ Early. Working today:
 - Installing, updating and uninstalling games, with progress, pause and resume.
   On Linux and macOS, games without a native build get their Windows build
   (marked "Windows version").
+- A saved download bandwidth limit in Settings, applied to content server downloads.
 - Playing installed games, and stopping them. Windows versions run through a
   Proton build that is already installed (see below), chosen per game. While a
   game runs, Steam shows you as in-game and counts playtime.
@@ -45,6 +46,7 @@ Steam's DRM get their ownership ticket, fetched when you start them while
 signed in and kept for offline starts. Achievements and stats work while
 signed in: games read them, and what they unlock or change is kept on Steam;
 an unlocked achievement shows as a desktop notification.
+The game page shows the signed-in player's achievement progress and can refresh it.
 Not there yet: stats while offline, leaderboards, auth tickets (needed by most
 online multiplayer) and Steam Cloud. Each game gets the stand-in through a private view of `~/.steam`,
 which needs unprivileged user namespaces (allowed on Arch and Fedora, restricted

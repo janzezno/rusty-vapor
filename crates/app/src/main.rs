@@ -12,7 +12,6 @@ mod library;
 mod login;
 mod settings;
 mod shell;
-mod store;
 mod theme;
 mod ui;
 
@@ -28,7 +27,7 @@ use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::InstallState;
 use steam_core::launch::LaunchOption;
-use steam_core::{Command, CommandSender, OwnedApp, Update};
+use steam_core::{Achievement, Command, CommandSender, OwnedApp, Update};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -80,8 +79,11 @@ enum Message {
     Launch(u32, LaunchOption),
     Stop(u32),
     SetCompatTool(u32, String),
+    BandwidthInput(String),
+    SaveBandwidthLimit,
     Navigate(Page),
     OpenGame(u32),
+    RefreshAchievements(u32),
     /// The pointer entered (`true`) or left a library row.
     Hover(u32, library::Spot, bool),
     ToggleFriends,
@@ -153,6 +155,9 @@ struct App {
     art: Arc<ArtIndex>,
     /// Pictures already asked for, so each is asked for once.
     art_requested: HashSet<(u32, ArtKind)>,
+    achievements: HashMap<u32, Result<Vec<Achievement>, String>>,
+    achievement_requests: HashMap<u32, u64>,
+    next_achievement_request: u64,
     page: Page,
     /// Apps whose download finished since the app started, oldest first.
     finished: Vec<u32>,
@@ -164,6 +169,8 @@ struct App {
     add_friend: String,
     /// What is typed in the open chat.
     chat_input: String,
+    bandwidth_input: String,
+    bandwidth_error: Option<String>,
 }
 
 impl App {
@@ -195,6 +202,9 @@ impl App {
             hovered: None,
             art: Arc::default(),
             art_requested: HashSet::new(),
+            achievements: HashMap::new(),
+            achievement_requests: HashMap::new(),
+            next_achievement_request: 0,
             page: Page::Library,
             finished: Vec::new(),
             friends: Arc::default(),
@@ -202,6 +212,8 @@ impl App {
             requests_open: false,
             add_friend: String::new(),
             chat_input: String::new(),
+            bandwidth_input: String::new(),
+            bandwidth_error: None,
         }
     }
 
@@ -209,6 +221,14 @@ impl App {
         if let Some(client) = &self.client {
             client.send(command);
         }
+    }
+
+    fn request_achievements(&mut self, appid: u32) {
+        self.next_achievement_request = self.next_achievement_request.wrapping_add(1);
+        let request_id = self.next_achievement_request;
+        self.achievements.remove(&appid);
+        self.achievement_requests.insert(appid, request_id);
+        self.send(Command::WantAchievements { appid, request_id });
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -239,6 +259,8 @@ impl App {
             Message::Logout => {
                 self.send(Command::Logout);
                 self.library = None;
+                self.achievements.clear();
+                self.achievement_requests.clear();
                 self.signed_in_as = None;
                 self.page = Page::Library;
                 self.screen = Screen::Busy("Signing out…".into());
@@ -287,11 +309,35 @@ impl App {
                 appid,
                 tool: Some(tool),
             }),
+            Message::BandwidthInput(input) => {
+                self.bandwidth_input = input;
+                self.bandwidth_error = None;
+            }
+            Message::SaveBandwidthLimit => {
+                let input = self.bandwidth_input.trim();
+                let bytes = if input.is_empty() {
+                    Some(0)
+                } else {
+                    input
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite() && *value >= 0.01 && *value <= 10_000.0)
+                        .map(|value| (value * 1_000_000.0).round() as u64)
+                };
+                match bytes {
+                    Some(bytes) => self.send(Command::SetBandwidthLimit(bytes)),
+                    None => self.bandwidth_error = Some("Enter 0.01–10,000 MB/s, or leave blank for no limit.".into()),
+                }
+            }
             Message::OpenGame(appid) => {
                 self.page = Page::Game(appid);
                 self.hovered = None;
                 self.confirm_uninstall = None;
                 self.want_these([ArtKind::Hero, ArtKind::Logo, ArtKind::Cover].map(|kind| (appid, kind)));
+                self.request_achievements(appid);
+            }
+            Message::RefreshAchievements(appid) => {
+                self.request_achievements(appid);
             }
             Message::Navigate(page) => {
                 self.page = page;
@@ -367,6 +413,8 @@ impl App {
             }
             Update::NeedLogin { error } => {
                 self.library = None;
+                self.achievements.clear();
+                self.achievement_requests.clear();
                 self.signed_in_as = None;
                 self.screen = Screen::Login { error };
             }
@@ -385,6 +433,9 @@ impl App {
             Update::QrCode(url) => self.screen = Screen::Qr(qr_code::Data::new(url).ok()),
             Update::LoggedOn { account_name, .. } => {
                 self.signed_in_as = Some(account_name);
+                if let Page::Game(appid) = self.page {
+                    self.request_achievements(appid);
+                }
                 // A cached library may already be on screen; keep it.
                 if !matches!(self.screen, Screen::Library) {
                     self.screen = Screen::Busy("Loading your library…".into());
@@ -418,11 +469,45 @@ impl App {
                     self.want_art();
                 }
             }
-            Update::Games(games) => self.games = games,
+            Update::Games(games) => {
+                if let Page::Game(appid) = self.page
+                    && matches!(self.games.get(&appid), Some(GameState::Running | GameState::Stopping))
+                    && !matches!(games.get(&appid), Some(GameState::Running | GameState::Stopping))
+                {
+                    self.request_achievements(appid);
+                }
+                self.games = games;
+            }
             Update::LaunchInfo(info) => self.launch_info = info,
             Update::Friends(friends) => self.friends = friends,
             Update::Art(art) => self.art = art,
-            Update::Disconnected(text) => self.banner = Some(text),
+            Update::Achievements {
+                appid,
+                request_id,
+                result,
+            } => {
+                if self.achievement_requests.get(&appid) == Some(&request_id) {
+                    self.achievements.insert(appid, result);
+                }
+            }
+            Update::BandwidthLimit { bytes_per_sec, error } => {
+                self.bandwidth_input = if bytes_per_sec == 0 {
+                    String::new()
+                } else {
+                    format!("{}", bytes_per_sec as f64 / 1_000_000.0)
+                };
+                self.bandwidth_error = error;
+            }
+            Update::Disconnected(text) => {
+                self.banner = Some(text);
+                for appid in self.achievement_requests.keys() {
+                    if !self.achievements.contains_key(appid) {
+                        self.achievements
+                            .insert(*appid, Err("Connect to Steam to see achievements.".into()));
+                    }
+                }
+                self.achievement_requests.clear();
+            }
         }
         Task::none()
     }
@@ -479,7 +564,6 @@ impl App {
         let page = match self.page {
             Page::Library => self.library_view(),
             Page::Game(appid) => self.game_view(appid),
-            Page::Store => store::view(),
             Page::Downloads => self.downloads_view(),
             Page::Settings => self.settings_view(),
         };
@@ -592,4 +676,30 @@ fn client_worker() -> impl iced::futures::Stream<Item = Message> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_achievement_reply_cannot_replace_a_refresh() {
+        let mut app = App::new();
+        app.request_achievements(42);
+        let first = app.achievement_requests[&42];
+        app.request_achievements(42);
+        let second = app.achievement_requests[&42];
+
+        let _ = app.on_client(Update::Achievements {
+            appid: 42,
+            request_id: second,
+            result: Err("current reply".into()),
+        });
+        let _ = app.on_client(Update::Achievements {
+            appid: 42,
+            request_id: first,
+            result: Ok(Vec::new()),
+        });
+        assert_eq!(app.achievements[&42].as_ref().unwrap_err(), "current reply");
+    }
 }

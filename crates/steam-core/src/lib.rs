@@ -29,4 +29,5 @@ pub mod tickets;
 pub mod vdf;
 
 pub use client::{Command, CommandSender, Update, spawn};
+pub use game_ipc::Achievement;
 pub use library::{AppKind, OwnedApp};

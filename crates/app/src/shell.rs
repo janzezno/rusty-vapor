@@ -19,7 +19,6 @@ pub enum Page {
     Library,
     /// One game's page.
     Game(u32),
-    Store,
     Downloads,
     Settings,
 }
@@ -52,7 +51,6 @@ pub fn rail<'a>(current: Page, account: Account<'a>, downloads: usize) -> Elemen
 
     let nav = column![
         entry(icons::LIBRARY, "Library", Page::Library, None),
-        entry(icons::STORE, "Store", Page::Store, None),
         entry(icons::DOWNLOAD, "Downloads", Page::Downloads, Some(downloads)),
         entry(icons::SETTINGS, "Settings", Page::Settings, None),
     ]

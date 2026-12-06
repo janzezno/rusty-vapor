@@ -11,7 +11,7 @@ use steam_core::{AppKind, OwnedApp};
 
 use crate::library::{Choice, human_size, note, small};
 use crate::shell::Page;
-use crate::ui::{avatar, caps, hint, icon_button, icon_label, placeholder, presence_color, seeded_color};
+use crate::ui::{avatar, caps, hint, icon, icon_button, icon_label, placeholder, presence_color, seeded_color};
 use crate::{App, Message, icons, theme};
 
 const HERO_HEIGHT: f32 = 280.0;
@@ -45,7 +45,7 @@ impl App {
         };
 
         let main = column![self.manage(app), news(), screenshots()].spacing(16).width(Fill);
-        let side = column![self.friends_playing(appid), achievements()].spacing(16);
+        let side = column![self.friends_playing(appid), self.achievements_view(appid)].spacing(16);
         let body: Element<'_, Message> = if self.page_width() < STACK_BELOW {
             column![main, side.width(Fill)].spacing(16).into()
         } else {
@@ -136,7 +136,24 @@ impl App {
             fact("Size", "—".into()),
             fact("Last played", "—".into()),
             fact("Playtime", "—".into()),
-            fact("Achievements", "—".into()),
+            fact(
+                "Achievements",
+                self.achievements
+                    .get(&app.appid)
+                    .and_then(|result| result.as_ref().ok())
+                    .map(|items| {
+                        if items.is_empty() {
+                            "None".to_owned()
+                        } else {
+                            format!(
+                                "{} / {}",
+                                items.iter().filter(|a| a.unlock_time != 0).count(),
+                                items.len()
+                            )
+                        }
+                    })
+                    .unwrap_or_else(|| "—".into()),
+            ),
         ]
         .spacing(32)
         .width(Fill)
@@ -277,6 +294,68 @@ impl App {
         }
         container(items).padding(16).width(Fill).style(theme::card).into()
     }
+
+    fn achievements_view(&self, appid: u32) -> Element<'_, Message> {
+        let mut items = column![
+            row![
+                caps("Achievements"),
+                space().width(Fill),
+                icon_button(
+                    icons::REFRESH,
+                    "Refresh achievements",
+                    Some(Message::RefreshAchievements(appid))
+                ),
+            ]
+            .align_y(Center),
+        ]
+        .spacing(12);
+        match self.achievements.get(&appid) {
+            None => items = items.push(note("Loading achievements…")),
+            Some(Err(error)) => items = items.push(note(error)),
+            Some(Ok(achievements)) if achievements.is_empty() => {
+                items = items.push(note("This game has no achievements."));
+            }
+            Some(Ok(achievements)) => {
+                let unlocked = achievements.iter().filter(|a| a.unlock_time != 0).count();
+                items = items.push(text(format!("{unlocked} of {} unlocked", achievements.len())).size(theme::META));
+                items = items.push(
+                    progress_bar(0.0..=100.0, unlocked as f32 * 100.0 / achievements.len() as f32)
+                        .girth(5)
+                        .style(theme::progress),
+                );
+                for achievement in achievements {
+                    let unlocked = achievement.unlock_time != 0;
+                    let title = if achievement.hidden && !unlocked {
+                        "Hidden achievement"
+                    } else if achievement.display_name.is_empty() {
+                        &achievement.name
+                    } else {
+                        &achievement.display_name
+                    };
+                    let description = if achievement.hidden && !unlocked {
+                        "Unlock to reveal its details"
+                    } else {
+                        &achievement.description
+                    };
+                    let mut line = column![text(title).size(theme::META).font(theme::MEDIUM)].spacing(3);
+                    if !description.is_empty() {
+                        line = line.push(text(description).size(12).style(theme::muted));
+                    }
+                    items = items.push(
+                        row![
+                            icon(if unlocked { icons::TROPHY } else { icons::CIRCLE }, 16).style(theme::colored(
+                                if unlocked { theme::ACCENT_HOVER } else { theme::FAINT }
+                            )),
+                            line.width(Fill),
+                        ]
+                        .spacing(10)
+                        .align_y(Center),
+                    );
+                }
+            }
+        }
+        container(items).padding(16).width(Fill).style(theme::card).into()
+    }
 }
 
 /// The main thing to do with a game, as a big button.
@@ -394,12 +473,4 @@ fn news<'a>() -> Element<'a, Message> {
 
 fn screenshots<'a>() -> Element<'a, Message> {
     placeholder(icons::IMAGE, "Screenshots", "Pictures from the store page.")
-}
-
-fn achievements<'a>() -> Element<'a, Message> {
-    placeholder(
-        icons::TROPHY,
-        "Achievements",
-        "Your progress and what's left to unlock.",
-    )
 }
