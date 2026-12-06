@@ -3,11 +3,13 @@
 //! The UI talks to a background [`client`] task: it sends [`Command`]s and
 //! receives [`Update`]s. Nothing here depends on the UI toolkit.
 
+pub mod avatars;
 pub mod cache;
 pub mod client;
 pub mod compat;
 pub mod depots;
 pub mod dirs;
+pub mod friends;
 pub mod games;
 pub mod installer;
 pub mod installs;
@@ -18,6 +20,7 @@ pub mod library;
 #[cfg(target_os = "linux")]
 mod notify;
 pub mod runner;
+pub mod social;
 pub mod stats;
 pub mod steam_home;
 pub mod tickets;

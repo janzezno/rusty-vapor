@@ -54,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kept on Steam. An unlocked achievement shows as a desktop notification, in
   place of the official client's in-game overlay. Leaderboards, global stats and stats while offline are not
   done yet.
+- Friends: a panel beside the library lists friends who are in game (and
+  what they play), online and offline, with their avatars and the nicknames
+  you gave them. Signing in shows you as Online. You can pick Away, Invisible
+  or Offline instead, and the choice is kept for next time. Picking Offline
+  signs in to Steam again without a status, as Steam keeps an online session
+  online. Avatars are
+  cached in `~/.cache/rusty-vapor/avatars`.
 
 ### Changed
 

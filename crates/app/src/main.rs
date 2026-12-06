@@ -3,6 +3,8 @@
 //! All network work happens in the `steam-core` client task. This file only
 //! keeps screen state, renders it, and turns button presses into commands.
 
+mod friends;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -13,6 +15,7 @@ use iced::widget::{
 };
 use iced::{Element, Fill, Subscription, Task, Theme};
 use steam_core::depots::Platform;
+use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::InstallState;
 use steam_core::launch::{self, LaunchOption};
@@ -59,6 +62,8 @@ enum Message {
     Launch(u32, LaunchOption),
     Stop(u32),
     SetCompatTool(u32, String),
+    ToggleFriends,
+    SetStatus(Status),
 }
 
 enum Screen {
@@ -100,6 +105,9 @@ struct App {
     launch_info: Arc<LaunchInfo>,
     /// The app whose row asks "Uninstall?".
     confirm_uninstall: Option<u32>,
+
+    friends: Arc<FriendsView>,
+    show_friends: bool,
 }
 
 impl App {
@@ -122,6 +130,8 @@ impl App {
             games: Arc::default(),
             launch_info: Arc::default(),
             confirm_uninstall: None,
+            friends: Arc::default(),
+            show_friends: true,
         }
     }
 
@@ -191,6 +201,8 @@ impl App {
                 appid,
                 tool: Some(tool),
             }),
+            Message::ToggleFriends => self.show_friends = !self.show_friends,
+            Message::SetStatus(status) => self.send(Command::SetStatus(status)),
         }
         Task::none()
     }
@@ -244,6 +256,7 @@ impl App {
             Update::Installs(installs) => self.installs = installs,
             Update::Games(games) => self.games = games,
             Update::LaunchInfo(info) => self.launch_info = info,
+            Update::Friends(friends) => self.friends = friends,
             Update::Disconnected(text) => self.banner = Some(text),
         }
         Task::none()
@@ -379,6 +392,13 @@ impl App {
             text("Library").size(26),
             space().width(Fill),
             text(self.signed_in_as.as_deref().unwrap_or_default()).size(14),
+            button("Friends")
+                .style(if self.show_friends {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::ToggleFriends),
             button("Sign out").style(button::secondary).on_press(Message::Logout),
         ]
         .spacing(12)
@@ -408,7 +428,12 @@ impl App {
             self.virtual_list(apps)
         };
 
-        column![header, tools, list].spacing(14).padding(20).into()
+        let library = column![header, tools, list].spacing(14).padding(20);
+        if self.show_friends {
+            row![library, friends::panel(&self.friends)].into()
+        } else {
+            library.into()
+        }
     }
 
     /// Builds only the rows in view; spacers stand in for the rest so the

@@ -11,6 +11,8 @@
 //!
 //! Games are started and stopped by `Games`, online or not. They keep running
 //! through sign-outs and reconnects; while online, Steam is told which are running.
+//!
+//! Friends are known only while online, kept by `Social`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,10 +25,12 @@ use steam_proto::{CMsgClientAccountInfo, CMsgClientLicenseList, EMsg};
 use tokio::sync::mpsc;
 
 use crate::cache::{self, LibraryCache};
+use crate::friends::{FriendsView, Status};
 use crate::games::{Account, GameState, Games, LaunchInfo};
 use crate::installer::{InstallState, Installer, Session};
 use crate::launch::LaunchOption;
 use crate::library::{self, OwnedApp};
+use crate::social::Social;
 
 /// What the UI asks the client to do.
 #[derive(Debug, Clone)]
@@ -57,6 +61,8 @@ pub enum Command {
         appid: u32,
         tool: Option<String>,
     },
+    /// Change how the player shows to friends. Kept for next time.
+    SetStatus(Status),
 }
 
 /// What the client tells the UI.
@@ -90,6 +96,8 @@ pub enum Update {
     Games(Arc<HashMap<u32, GameState>>),
     /// Proton builds and choices, and which games need a Steam client.
     LaunchInfo(Arc<LaunchInfo>),
+    /// The friends list and the player's status.
+    Friends(Arc<FriendsView>),
     /// The connection dropped; the client reconnects on its own.
     Disconnected(String),
 }
@@ -109,15 +117,23 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (update_tx, update_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let (installer, mut games) = tokio::task::spawn_blocking(|| (Installer::load(), Games::load()))
-            .await
-            .expect("library scan task");
+        let (installer, mut games, status) = tokio::task::spawn_blocking(|| {
+            (
+                Installer::load(),
+                Games::load(),
+                Status::load(Status::path().as_deref()),
+            )
+        })
+        .await
+        .expect("library scan task");
         games.start_ipc();
+        let http = cm::HttpClient::new();
         let client = Client {
             commands: cmd_rx,
             updates: update_tx,
             device: device_name(),
-            http: cm::HttpClient::new(),
+            social: Social::new(http.clone(), status),
+            http,
             installer,
             games,
             apps: Arc::default(),
@@ -138,6 +154,7 @@ struct Client {
     games: Games,
     /// The library as last shown, for a game's launch details.
     apps: Arc<Vec<OwnedApp>>,
+    social: Social,
 }
 
 /// A logged-on connection.
@@ -156,6 +173,8 @@ enum Ended {
     /// The user signed out of this account.
     Logout(String),
     Disconnected,
+    /// Logging on again at once, for a change that only applies at logon.
+    Reconnect,
     /// The UI went away.
     Quit,
 }
@@ -178,6 +197,7 @@ impl Client {
         let installed = self.installer.ready_dirs();
         self.games.check_steamworks(installed).await;
         self.tell(Update::LaunchInfo(self.games.info()));
+        self.tell_friends();
         loop {
             let online = match self.sign_in_saved().await {
                 Ok(online) => online,
@@ -200,6 +220,7 @@ impl Client {
                     self.tell(Update::Disconnected("Connection lost. Reconnecting…".into()));
                     tokio::time::sleep(RECONNECT_DELAY).await;
                 }
+                Ended::Reconnect => {}
             }
         }
     }
@@ -426,7 +447,10 @@ impl Client {
                 a.persona_name = name;
             }
         });
+        self.social.start(&online.conn);
         let ended = self.online_loop(online).await;
+        self.social.stop();
+        self.tell_friends();
         self.update_games(|a| {
             a.logged_on = false;
             a.conn = None;
@@ -456,6 +480,8 @@ impl Client {
 
         let mut progress_tick = tokio::time::interval(PROGRESS_INTERVAL);
         progress_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut friends_tick = tokio::time::interval(FRIENDS_INTERVAL);
+        friends_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
@@ -500,7 +526,9 @@ impl Client {
                         online.conn.disconnect();
                         return Ended::Disconnected;
                     }
-                    Some(Event::Packet(_)) => {}
+                    Some(Event::Packet(packet)) => {
+                        self.social.on_packet(&packet, &online.conn, &self.apps);
+                    }
                     Some(Event::Disconnected) | None => return Ended::Disconnected,
                 },
                 cmd = self.commands.recv() => match cmd {
@@ -521,6 +549,10 @@ impl Client {
                         if changed.playing {
                             self.send_playing(&online.conn);
                         }
+                        if changed.reconnect {
+                            online.conn.disconnect();
+                            return Ended::Reconnect;
+                        }
                     }
                 },
                 (appid, result) = self.installer.finished() => {
@@ -540,6 +572,9 @@ impl Client {
                         self.tell_installs();
                     }
                 }
+                () = self.social.fetched() => {}
+                // Persona states come in bursts; the UI gets them together.
+                _ = friends_tick.tick(), if self.social.is_dirty() => self.tell_friends(),
             }
         }
     }
@@ -547,6 +582,8 @@ impl Client {
 
 /// How often install progress goes to the UI.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// How often friends changes go to the UI, at most.
+const FRIENDS_INTERVAL: Duration = Duration::from_millis(250);
 
 impl Client {
     fn tell_installs(&self) {
@@ -574,6 +611,11 @@ impl Client {
 
     fn tell_games(&self) {
         self.tell(Update::Games(self.games.states()));
+    }
+
+    fn tell_friends(&mut self) {
+        let view = self.social.take_view(&self.apps);
+        self.tell(Update::Friends(view));
     }
 
     /// Handles the install and game commands, which work online and offline
@@ -618,6 +660,14 @@ impl Client {
                 self.tell(Update::LaunchInfo(self.games.info()));
                 Changed::default()
             }
+            Command::SetStatus(status) => {
+                let reconnect = self.social.set_status(status, conn);
+                self.tell_friends();
+                Changed {
+                    reconnect,
+                    ..Changed::default()
+                }
+            }
             Command::LoginWithPassword { .. }
             | Command::LoginWithQr
             | Command::SubmitCode(_)
@@ -650,6 +700,8 @@ struct Changed {
     installs: bool,
     /// The set of running games changed.
     playing: bool,
+    /// Log on again (the friends status went to Offline).
+    reconnect: bool,
 }
 
 fn session<'a>(online: &'a Online, http: &'a cm::HttpClient) -> Session<'a> {

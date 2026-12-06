@@ -29,6 +29,9 @@ Early. Working today:
 - Playing installed games, and stopping them. Windows versions run through a
   Proton build that is already installed (see below), chosen per game. While a
   game runs, Steam shows you as in-game and counts playtime.
+- A friends panel: who is in game (and what), online or offline, with avatars
+  and your nicknames for them, and your own status (Online, Away, Invisible,
+  Offline). Chat and friend requests are coming.
 
 Most games use the Steamworks API, which expects a running Steam client. On
 Linux (x86-64), rusty-vapor gives these games a stand-in of its own,
