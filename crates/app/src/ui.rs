@@ -91,7 +91,7 @@ pub fn one_line<'a>(content: Text<'a>) -> Element<'a, Message> {
 }
 
 /// The letter on an avatar or icon stand-in: the first letter or digit of
-/// the name, so "[TAG] Name" gets "T" rather than "[".
+/// the name, so `[TAG] Name` gets `T` rather than `[`.
 pub fn initial(name: &str) -> String {
     name.chars()
         .find(|c| c.is_alphanumeric())
