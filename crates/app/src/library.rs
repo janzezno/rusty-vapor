@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use iced::widget::{
     Id, button, center, checkbox, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable,
-    space, text, text_input,
+    space, stack, text, text_input,
 };
 use iced::{Center, Color, Element, Fill};
 use steam_core::art::{ArtIndex, ArtKind};
@@ -22,6 +22,10 @@ pub const ROW_HEIGHT: f32 = 48.0;
 /// Extra rows built above and below the viewport.
 const OVERSCAN: usize = 4;
 const TILE: f32 = 32.0;
+/// Room kept for the scrollbar, right of the rows and covers.
+pub(crate) const SCROLLBAR: f32 = 12.0;
+/// How tall the fade at the foot of the library is.
+const FOOT_FADE: f32 = 40.0;
 
 pub fn list_id() -> Id {
     Id::new("library")
@@ -362,14 +366,45 @@ impl App {
         let content = column![space().height(first as f32 * ROW_HEIGHT)]
             .extend(rows)
             .push(space().height((total - end) as f32 * ROW_HEIGHT))
-            .padding(iced::Padding::default().right(12))
+            .padding(iced::Padding::default().right(SCROLLBAR))
             .width(Fill);
 
-        scrollable(content)
+        let list = scrollable(content)
             .id(list_id())
             .on_scroll(Message::Scrolled)
-            .height(Fill)
-            .into()
+            .height(Fill);
+        self.framed(list.into(), None)
+    }
+
+    /// The library's scrolling area, with `pinned` held at its top and the
+    /// foot fading into the page until the end is reached. Neither covers
+    /// the scrollbar.
+    pub(crate) fn framed<'a>(
+        &self,
+        scroll: Element<'a, Message>,
+        pinned: Option<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let clear_of_scrollbar = iced::Padding::default().right(SCROLLBAR);
+        let mut layers = stack![scroll].width(Fill).height(Fill);
+        if let Some(pinned) = pinned {
+            layers = layers.push(container(pinned).width(Fill).padding(clear_of_scrollbar));
+        }
+        if !self.scrolled_to_end {
+            // Draws only: the pointer and the wheel reach the covers under it.
+            layers = layers.push(
+                container(
+                    container(space())
+                        .width(Fill)
+                        .height(FOOT_FADE)
+                        .style(theme::page_foot_fade),
+                )
+                .width(Fill)
+                .height(Fill)
+                .align_bottom(Fill)
+                .padding(clear_of_scrollbar),
+            );
+        }
+        layers.into()
     }
 }
 

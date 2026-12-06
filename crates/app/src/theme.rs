@@ -341,6 +341,38 @@ pub fn hero_fade(_theme: &Theme) -> container::Style {
     }
 }
 
+/// The foot of the library's scrolling area: covers fade into the bottom of
+/// the page instead of being cut off at its edge.
+pub fn page_foot_fade(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(vertical(Color { a: 0.0, ..SURFACE_LOW }, SURFACE_LOW)),
+        ..container::Style::default()
+    }
+}
+
+/// A heading pinned to the top of the library while covers scroll under it:
+/// solid in the page's colour at that height, then a short fade.
+pub fn pinned_heading(_theme: &Theme) -> container::Style {
+    // The page fades from `SURFACE` to `SURFACE_LOW` top to bottom; the
+    // heading sits about a fifth of the way down.
+    let at = 0.2;
+    let page = Color::from_rgb(
+        SURFACE.r + (SURFACE_LOW.r - SURFACE.r) * at,
+        SURFACE.g + (SURFACE_LOW.g - SURFACE.g) * at,
+        SURFACE.b + (SURFACE_LOW.b - SURFACE.b) * at,
+    );
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(
+            gradient::Linear::new(PI)
+                .add_stop(0.0, page)
+                .add_stop(0.75, page)
+                .add_stop(1.0, Color { a: 0.0, ..page }),
+        ))),
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
 /// A label on a cover: dark, so it reads on any art.
 pub fn badge(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {

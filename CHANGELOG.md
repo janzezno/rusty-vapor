@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A demo of a game you own is listed right after that game, and its badge names
   the game. Older demos that only give `demoofappid` are recognised too.
 - "Tools & DLC" is a checkbox beside the filter chips instead of a fourth chip.
+- Covers in the library grid have more room between them (20 px) and aim for
+  190 px wide.
+- The "All games" heading stays at the top of the grid while you scroll
+  through it, and the bottom of the grid and the list fades into the page
+  until the end is reached.
 
 ### Fixed
 

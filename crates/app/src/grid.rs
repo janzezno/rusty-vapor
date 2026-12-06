@@ -15,16 +15,14 @@ use steam_core::installer::InstallState;
 use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
 
-use crate::library::{RowState, Show, Spot, demo_of, human_size, list_id, note, small};
+use crate::library::{RowState, SCROLLBAR, Show, Spot, demo_of, human_size, list_id, note, small};
 use crate::ui::{ago, caps, icon_button, icon_label, seeded_color};
 use crate::{App, Message, icons, theme};
 
 /// Space between covers, across and down.
-const GAP: f32 = 16.0;
+const GAP: f32 = 20.0;
 /// The cover width the grid aims for; the real width stretches to fill the row.
-const TARGET_WIDTH: f32 = 180.0;
-/// Room kept for the scrollbar.
-const SCROLLBAR: f32 = 12.0;
+const TARGET_WIDTH: f32 = 190.0;
 /// Height of a section heading.
 const HEADING: f32 = 36.0;
 /// Space between a cover and its title.
@@ -43,6 +41,8 @@ const MIN_SHELF: usize = 4;
 const SHELF_GAP: f32 = 20.0;
 /// The line under the shelf.
 const DIVIDER: f32 = 1.0;
+/// The fade under the pinned "All games" heading.
+const PINNED_FADE: f32 = 12.0;
 /// Extra rows built above and below the viewport.
 const OVERSCAN: usize = 1;
 /// The widest the big "Recently played" card gets; it is as tall as a
@@ -252,8 +252,23 @@ impl App {
                 )
                 .push(rule::horizontal(DIVIDER));
         }
+        let all_games = format!("All games · {}", self.visible.len());
+        // Once the heading has scrolled up to the top, a copy stays there
+        // while the covers go under it.
+        let pinned = (self.scroll_y > layout.grid_top() - HEADING).then(|| {
+            mouse_area(
+                container(heading(&all_games))
+                    .width(Fill)
+                    .padding(iced::Padding::default().bottom(PINNED_FADE))
+                    .style(theme::pinned_heading),
+            )
+            // Keeps the pointer off the covers under it, but not the wheel.
+            .interaction(iced::mouse::Interaction::Idle)
+            .on_scroll(Message::ScrollLibrary)
+            .into()
+        });
         content = content
-            .push(heading(&format!("All games · {}", self.visible.len())))
+            .push(heading(&all_games))
             .push(space().height(rows.start as f32 * row_height));
         for r in rows.clone() {
             let cards = self.visible[r * cols..((r + 1) * cols).min(self.visible.len())]
@@ -263,11 +278,11 @@ impl App {
         }
         content = content.push(space().height((total_rows - rows.end) as f32 * row_height));
 
-        scrollable(content)
+        let grid = scrollable(content)
             .id(list_id())
             .on_scroll(Message::Scrolled)
-            .height(Fill)
-            .into()
+            .height(Fill);
+        self.framed(grid.into(), pinned)
     }
 }
 
@@ -652,7 +667,7 @@ mod tests {
             );
         }
         // At the page width of a 1280 px window with friends open, one cover fits.
-        assert_eq!(recent_fits(715.0, 6), (547.0, 1));
+        assert_eq!(recent_fits(715.0, 6), (543.0, 1));
         assert_eq!(recent_fits(2560.0, 6).1, MAX_RECENT_COVERS);
         // Never more covers than games played.
         assert_eq!(recent_fits(2560.0, 2), (HERO_WIDTH, 2));

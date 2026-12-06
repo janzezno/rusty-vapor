@@ -71,6 +71,9 @@ enum Message {
     SetSort(library::Sort),
     SetView(library::View),
     Scrolled(scrollable::Viewport),
+    /// The wheel turned over something drawn on top of the library, such as
+    /// its pinned heading: scroll the library anyway.
+    ScrollLibrary(iced::mouse::ScrollDelta),
     Install(u32),
     Pause(u32),
     /// Ask before uninstalling (`Some`), or drop the question (`None`).
@@ -140,6 +143,8 @@ struct App {
     /// Indices into `library` that pass the filter, in display order.
     visible: Vec<usize>,
     scroll_y: f32,
+    /// The library is scrolled as far down as it goes.
+    scrolled_to_end: bool,
     viewport_height: f32,
     viewport_width: f32,
     window_width: f32,
@@ -194,6 +199,7 @@ impl App {
             installed: HashSet::new(),
             visible: Vec::new(),
             scroll_y: 0.0,
+            scrolled_to_end: false,
             viewport_height: 600.0,
             viewport_width: 800.0,
             window_width: 1280.0,
@@ -297,7 +303,16 @@ impl App {
                 self.scroll_y = viewport.absolute_offset().y;
                 self.viewport_height = viewport.bounds().height;
                 self.viewport_width = viewport.bounds().width;
+                self.scrolled_to_end = self.scroll_y + self.viewport_height >= viewport.content_bounds().height - 1.0;
                 self.want_art();
+            }
+            Message::ScrollLibrary(delta) => {
+                // The same steps the scrollable takes for the wheel itself.
+                let y = match delta {
+                    iced::mouse::ScrollDelta::Lines { y, .. } => y * 60.0,
+                    iced::mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                return operation::scroll_by(library::list_id(), scrollable::AbsoluteOffset { x: 0.0, y: -y });
             }
             Message::Install(appid) => self.send(Command::Install(appid)),
             Message::Pause(appid) => self.send(Command::Pause(appid)),
@@ -527,6 +542,7 @@ impl App {
 
     fn scroll_to_top(&mut self) -> Task<Message> {
         self.scroll_y = 0.0;
+        self.scrolled_to_end = false;
         self.want_art();
         operation::snap_to(library::list_id(), scrollable::RelativeOffset::START)
     }
