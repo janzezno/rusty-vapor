@@ -1,10 +1,10 @@
 //! The library page: search, filters and the list or grid of owned apps.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use iced::widget::{
-    Id, button, center, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable, space, text,
-    text_input,
+    Id, button, center, checkbox, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable,
+    space, text, text_input,
 };
 use iced::{Center, Color, Element, Fill};
 use steam_core::art::{ArtIndex, ArtKind};
@@ -150,11 +150,19 @@ impl App {
                     .on_press(Message::SetShow(show)),
             );
         }
+        // An on/off extra, not a fourth choice beside the chips.
         chips = chips.push(space().width(8)).push(
-            button(text("Tools & DLC").size(theme::META).font(theme::MEDIUM))
-                .padding([5, 14])
-                .style(theme::chip(self.show_all))
-                .on_press(Message::ShowAllChanged(!self.show_all)),
+            container(
+                checkbox(self.show_all)
+                    .label("Tools & DLC")
+                    .on_toggle(Message::ShowAllChanged)
+                    .size(16)
+                    .spacing(8)
+                    .text_size(theme::META)
+                    .font(theme::MEDIUM)
+                    .style(theme::checkbox),
+            )
+            .padding([5, 0]),
         );
         // On a narrow page the chips go on to a second line instead of off the edge.
         let chips = chips.wrap().vertical_spacing(8);
@@ -233,21 +241,30 @@ impl App {
     /// asked for yet: icons in the list, covers in the grid.
     pub(crate) fn want_art(&mut self) {
         let Some(apps) = self.library.clone() else { return };
-        let (kind, shown): (ArtKind, Vec<usize>) = match self.view {
-            View::List => (ArtKind::Icon, self.visible[self.rows_in_view()].to_vec()),
+        let ids: Vec<(u32, ArtKind)> = match self.view {
+            View::List => self.visible[self.rows_in_view()]
+                .iter()
+                .map(|&i| (apps[i].appid, ArtKind::Icon))
+                .collect(),
             View::Grid => {
                 let layout = self.grid_layout();
                 let rows = self.grid_rows(&layout);
                 let end = (rows.end * layout.metrics.cols).min(self.visible.len());
                 let start = (rows.start * layout.metrics.cols).min(end);
-                let mut shown = layout.shelf;
-                shown.extend_from_slice(&self.visible[start..end]);
-                (ArtKind::Cover, shown)
+                let mut ids = Vec::new();
+                for &i in layout.shelf.iter().chain(&self.visible[start..end]) {
+                    let app = &apps[i];
+                    ids.push((app.appid, ArtKind::Cover));
+                    // Without a cover, the card is made from the hero.
+                    if app.art.cover.is_none() && app.art.hero.is_some() {
+                        ids.push((app.appid, ArtKind::Hero));
+                    }
+                }
+                ids
             }
         };
         let mut wanted = Vec::new();
-        for i in shown {
-            let id = (apps[i].appid, kind);
+        for id in ids {
             if !self.art.contains_key(&id) && self.art_requested.insert(id) {
                 wanted.push(id);
             }
@@ -291,10 +308,18 @@ impl App {
             .map(|(i, _)| i)
             .collect();
         let first = self.sort == Sort::InstalledFirst;
+        let by_id: HashMap<u32, &OwnedApp> = apps.iter().map(|app| (app.appid, app)).collect();
         visible.sort_by_cached_key(|&i| {
+            let app = &apps[i];
+            // A demo of a game in the library goes right after that game.
+            let parent = (app.kind == AppKind::Demo)
+                .then(|| app.parent.and_then(|p| by_id.get(&p)))
+                .flatten();
             (
-                first && !installed.contains(&apps[i].appid),
-                apps[i].name.to_lowercase(),
+                first && !installed.contains(&app.appid),
+                parent.map_or(&app.name, |p| &p.name).to_lowercase(),
+                parent.is_some(),
+                app.name.to_lowercase(),
             )
         });
         self.visible = visible;
@@ -429,6 +454,12 @@ fn letter_tile(app: &OwnedApp) -> Element<'_, Message> {
             ..container::Style::default()
         })
         .into()
+}
+
+/// The game a demo belongs to, when it is in the library too.
+pub(crate) fn demo_of<'a>(apps: &'a [OwnedApp], app: &OwnedApp) -> Option<&'a OwnedApp> {
+    let parent = app.parent.filter(|_| app.kind == AppKind::Demo)?;
+    apps.iter().find(|other| other.appid == parent)
 }
 
 pub(crate) fn small<'a>(content: impl Into<Element<'a, Message>>, message: Message) -> button::Button<'a, Message> {

@@ -5,6 +5,7 @@ use std::f32::consts::PI;
 use std::sync::LazyLock;
 
 use iced::theme::{Palette, palette};
+use iced::widget::checkbox as check;
 use iced::widget::{button, container, pick_list, progress_bar, text, text_input};
 use iced::{Background, Color, Font, Gradient, Shadow, Theme, Vector, border, font, gradient};
 
@@ -296,6 +297,16 @@ pub fn scrim(_theme: &Theme) -> container::Style {
     }
 }
 
+/// Darkens art standing in for a missing cover, so the name on it reads.
+pub fn cover_tint(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(vertical(Color { a: 0.35, ..BG }, Color { a: 0.8, ..BG })),
+        border: border::rounded(RADIUS),
+        text_color: Some(Color::WHITE),
+        ..container::Style::default()
+    }
+}
+
 /// The outline over a cover while the pointer is on it: light, not accent,
 /// so the Play button stays the only purple on the card.
 pub fn card_frame(hovered: bool) -> impl Fn(&Theme) -> container::Style {
@@ -468,6 +479,25 @@ pub fn list_row(_theme: &Theme, status: button::Status) -> button::Style {
         text_color: TEXT,
         border: border::rounded(RADIUS),
         ..button::Style::default()
+    }
+}
+
+/// An on/off filter: neutral like a selected chip, as it isn't an action.
+pub fn checkbox(_theme: &Theme, status: check::Status) -> check::Style {
+    let (checked, hovered) = match status {
+        check::Status::Active { is_checked } | check::Status::Disabled { is_checked } => (is_checked, false),
+        check::Status::Hovered { is_checked } => (is_checked, true),
+    };
+    let (background, border_color) = match (checked, hovered) {
+        (true, _) => (TEXT, TEXT),
+        (false, true) => (RAISED_HOVER, MUTED),
+        (false, false) => (RAISED, BORDER),
+    };
+    check::Style {
+        background: background.into(),
+        icon_color: BG,
+        border: border::rounded(4).color(border_color).width(1),
+        text_color: Some(if checked || hovered { TEXT } else { MUTED }),
     }
 }
 

@@ -54,7 +54,7 @@ pub struct OwnedApp {
     pub launch: Vec<crate::launch::LaunchOption>,
     /// The Steam Linux Runtime the native Linux build runs inside, if any.
     pub linux_runtime: Option<String>,
-    /// For DLC, the game it belongs to.
+    /// For DLC and demos, the game it belongs to.
     pub parent: Option<u32>,
     /// Where its pictures are on Steam's CDN.
     pub art: crate::art::AppArt,
@@ -347,11 +347,13 @@ fn parse_app(appid: u32, change_number: u32, buffer: &[u8]) -> Option<CachedApp>
         .and_then(Vdf::as_str)
         .map(AppKind::parse)
         .unwrap_or(AppKind::Other);
+    // DLC and newer demos name their game in `common/parent`; older demos
+    // only in `extended/demoofappid`.
+    let app_id = |v: &Vdf| v.as_i64().and_then(|p| u32::try_from(p).ok()).filter(|&p| p != 0);
     let parent = common
         .and_then(|c| c.get("parent"))
-        .and_then(Vdf::as_i64)
-        .and_then(|p| u32::try_from(p).ok())
-        .filter(|&p| p != 0);
+        .and_then(app_id)
+        .or_else(|| root.get("extended").and_then(|e| e.get("demoofappid")).and_then(app_id));
     Some(CachedApp {
         change_number,
         name,
@@ -388,6 +390,10 @@ mod tests {
         let dlc = b"\"appinfo\"\n{\n\"common\"\n{\n\"name\" \"Extra\"\n\"type\" \"DLC\"\n\"parent\" \"10\"\n}\n}\n\0";
         let app = parse_app(11, 1, dlc).unwrap();
         assert_eq!((app.kind, app.parent), (AppKind::Dlc, Some(10)));
+
+        let demo = br#""appinfo" { "common" { "name" "Try" "type" "Demo" } "extended" { "demoofappid" "10" } }"#;
+        let app = parse_app(12, 1, demo).unwrap();
+        assert_eq!((app.kind, app.parent), (AppKind::Demo, Some(10)));
     }
 
     #[test]

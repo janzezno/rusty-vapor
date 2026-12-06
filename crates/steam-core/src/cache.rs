@@ -44,7 +44,7 @@ pub struct CachedApp {
     pub launch: Vec<LaunchOption>,
     /// The Steam Linux Runtime the native Linux build runs inside, if any.
     pub linux_runtime: Option<String>,
-    /// For DLC, the game it belongs to.
+    /// For DLC and demos, the game it belongs to.
     pub parent: Option<u32>,
     /// Where its pictures are on Steam's CDN.
     pub art: AppArt,

@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selected filters and hovered covers are now neutral, and the friends list's
   group headings no longer repeat the status colours.
 - Primary and Play buttons are darker, so their white text meets 4.5:1 contrast.
+- Every cover in the library grid has the game's title under it (up to two
+  lines), not only on hover.
+- The "Installed" shelf has smaller covers of one size and a line under it, and
+  only shows with four or more installed games; a "See all" link opens the
+  Installed filter when they don't all fit.
+- A game without a cover gets one made from its hero art, with its name on it,
+  before falling back to a plain colour.
+- A demo of a game you own is listed right after that game, and its badge names
+  the game. Older demos that only give `demoofappid` are recognised too.
+- "Tools & DLC" is a checkbox beside the filter chips instead of a fourth chip.
 
 ### Fixed
 

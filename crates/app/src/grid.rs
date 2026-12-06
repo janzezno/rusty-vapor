@@ -1,8 +1,11 @@
 //! The library as a grid of covers, with a shelf of installed games above it.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
-use iced::widget::{column, container, image, mouse_area, progress_bar, row, scrollable, space, stack, text};
+use iced::widget::{
+    button, column, container, image, mouse_area, progress_bar, row, rule, scrollable, space, stack, text,
+};
 use iced::{Center, Color, ContentFit, Element, Fill};
 use steam_core::art::ArtKind;
 use steam_core::depots::Platform;
@@ -11,7 +14,7 @@ use steam_core::installer::InstallState;
 use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
 
-use crate::library::{RowState, Spot, human_size, list_id, note, small};
+use crate::library::{RowState, Show, Spot, demo_of, human_size, list_id, note, small};
 use crate::ui::{caps, icon_button, icon_label, seeded_color};
 use crate::{App, Message, icons, theme};
 
@@ -23,8 +26,22 @@ const TARGET_WIDTH: f32 = 180.0;
 const SCROLLBAR: f32 = 12.0;
 /// Height of a section heading.
 const HEADING: f32 = 36.0;
-/// Space under the shelf.
-const SHELF_GAP: f32 = 24.0;
+/// Space between a cover and its title.
+const TITLE_GAP: f32 = 8.0;
+/// Two lines of title; a longer one is cut there.
+const TITLE_LINES: f32 = 34.0;
+/// What a card adds under its cover.
+const CAPTION: f32 = TITLE_GAP + TITLE_LINES;
+/// Covers on the shelf: one size at every window width, smaller than the grid's.
+const SHELF_WIDTH: f32 = 140.0;
+const SHELF_HEIGHT: f32 = 210.0;
+/// Fewer installed games than this get no shelf: the "Installed" chip
+/// shows them without a half-empty row.
+const MIN_SHELF: usize = 4;
+/// Space between the shelf and the line under it.
+const SHELF_GAP: f32 = 20.0;
+/// The line under the shelf.
+const DIVIDER: f32 = 1.0;
 /// Extra rows built above and below the viewport.
 const OVERSCAN: usize = 1;
 
@@ -33,6 +50,7 @@ const OVERSCAN: usize = 1;
 pub struct Metrics {
     pub cols: usize,
     pub width: f32,
+    /// Of the cover; the title goes under it.
     pub height: f32,
 }
 
@@ -49,10 +67,16 @@ impl Metrics {
         }
     }
 
-    /// A row of covers and the gap under it.
+    /// A row of cards, titles included, and the gap under it.
     fn row_height(&self) -> f32 {
-        self.height + GAP
+        self.height + CAPTION + GAP
     }
+}
+
+/// How many shelf covers fit in a scrollable `viewport_width` wide.
+fn shelf_fits(viewport_width: f32) -> usize {
+    let available = viewport_width - SCROLLBAR;
+    (((available + GAP) / (SHELF_WIDTH + GAP)).floor() as usize).max(1)
 }
 
 /// What is on screen in the grid, apart from the rows themselves.
@@ -60,6 +84,8 @@ pub struct Layout {
     pub metrics: Metrics,
     /// Installed games on the shelf, as indices into the library.
     pub shelf: Vec<usize>,
+    /// How many shown games are installed, on the shelf or not.
+    pub installed: usize,
 }
 
 impl Layout {
@@ -68,7 +94,7 @@ impl Layout {
         let shelf = if self.shelf.is_empty() {
             0.0
         } else {
-            HEADING + self.metrics.height + SHELF_GAP
+            HEADING + SHELF_HEIGHT + CAPTION + SHELF_GAP + DIVIDER
         };
         shelf + HEADING
     }
@@ -80,19 +106,31 @@ impl App {
         // The shelf is for browsing; a search or a filter has its own results,
         // and with installed games sorted first the grid already opens on them.
         let plain = self.filter.trim().is_empty()
-            && self.show == crate::library::Show::All
+            && self.show == Show::All
             && self.sort != crate::library::Sort::InstalledFirst;
-        let shelf = match (&self.library, plain) {
-            (Some(apps), true) => self
-                .visible
-                .iter()
-                .copied()
-                .filter(|&i| self.installed.contains(&apps[i].appid))
-                .take(metrics.cols)
-                .collect(),
-            _ => Vec::new(),
+        let (shelf, installed) = match (&self.library, plain) {
+            (Some(apps), true) => {
+                let installed: Vec<usize> = self
+                    .visible
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.installed.contains(&apps[i].appid))
+                    .collect();
+                let count = installed.len();
+                let shelf = if count >= MIN_SHELF {
+                    installed.into_iter().take(shelf_fits(self.viewport_width)).collect()
+                } else {
+                    Vec::new()
+                };
+                (shelf, count)
+            }
+            _ => (Vec::new(), 0),
         };
-        Layout { metrics, shelf }
+        Layout {
+            metrics,
+            shelf,
+            installed,
+        }
     }
 
     /// The rows of the main grid to build: those in view, and one more on
@@ -109,22 +147,40 @@ impl App {
 
     pub(crate) fn grid<'a>(&'a self, apps: &'a [OwnedApp]) -> Element<'a, Message> {
         let layout = self.grid_layout();
-        let Metrics { cols, .. } = layout.metrics;
+        let Metrics { cols, width, height } = layout.metrics;
         let row_height = layout.metrics.row_height();
         let rows = self.grid_rows(&layout);
         let total_rows = self.visible.len().div_ceil(cols);
 
-        let card = |i: usize, spot: Spot| {
+        let card = |i: usize, spot: Spot, width: f32, height: f32| {
             let app = &apps[i];
-            card(app, &layout.metrics, &self.row_state(app.appid, spot))
+            card(app, demo_of(apps, app), width, height, &self.row_state(app.appid, spot))
         };
 
         let mut content = column![].width(Fill).padding(iced::Padding::default().right(SCROLLBAR));
         if !layout.shelf.is_empty() {
-            content = content.push(heading("Installed")).push(
-                container(row(layout.shelf.iter().map(|&i| card(i, Spot::Shelf))).spacing(GAP))
-                    .height(layout.metrics.height + SHELF_GAP),
-            );
+            let mut title = row![caps("Installed"), space().width(Fill)].align_y(Center);
+            if layout.installed > layout.shelf.len() {
+                title = title.push(
+                    button(text(format!("See all {}", layout.installed)).size(theme::META))
+                        .padding([4, 10])
+                        .style(theme::ghost)
+                        .on_press(Message::SetShow(Show::Installed)),
+                );
+            }
+            content = content
+                .push(container(title).height(HEADING).align_y(Center))
+                .push(
+                    container(
+                        row(layout
+                            .shelf
+                            .iter()
+                            .map(|&i| card(i, Spot::Shelf, SHELF_WIDTH, SHELF_HEIGHT)))
+                        .spacing(GAP),
+                    )
+                    .height(SHELF_HEIGHT + CAPTION + SHELF_GAP),
+                )
+                .push(rule::horizontal(DIVIDER));
         }
         content = content
             .push(heading(&format!("All games · {}", self.visible.len())))
@@ -132,7 +188,7 @@ impl App {
         for r in rows.clone() {
             let cards = self.visible[r * cols..((r + 1) * cols).min(self.visible.len())]
                 .iter()
-                .map(|&i| card(i, Spot::Grid));
+                .map(|&i| card(i, Spot::Grid, width, height));
             content = content.push(container(row(cards).spacing(GAP)).height(row_height));
         }
         content = content.push(space().height((total_rows - rows.end) as f32 * row_height));
@@ -149,52 +205,60 @@ fn heading<'a>(label: &str) -> Element<'a, Message> {
     container(caps(label)).height(HEADING).align_y(Center).into()
 }
 
-/// One game: its cover, with its state on top and the main action on hover.
-fn card<'a>(app: &'a OwnedApp, metrics: &Metrics, state: &RowState<'a>) -> Element<'a, Message> {
-    let (width, height) = (metrics.width, metrics.height);
+/// One game: its cover, with its state on top and the main action on hover,
+/// and its title underneath.
+fn card<'a>(
+    app: &'a OwnedApp,
+    demo_of: Option<&'a OwnedApp>,
+    width: f32,
+    height: f32,
+    state: &RowState<'a>,
+) -> Element<'a, Message> {
     let installed = crate::library::is_installed(state.install);
     let working = matches!(
         state.install,
         Some(InstallState::Queued | InstallState::Preparing | InstallState::Downloading { .. })
     );
+    let opacity = if installed || state.hovered { 1.0_f32 } else { 0.8 };
 
-    let cover: Element<'a, Message> = match state.art.get(&(app.appid, ArtKind::Cover)) {
-        Some(path) => image(image::Handle::from_path(path))
+    let art = |kind| state.art.get(&(app.appid, kind));
+    let cover: Element<'a, Message> = match (art(ArtKind::Cover), art(ArtKind::Hero)) {
+        (Some(path), _) => image(image::Handle::from_path(path))
             .width(width)
             .height(height)
             .content_fit(ContentFit::Cover)
             .border_radius(theme::RADIUS)
-            .opacity(if installed || state.hovered { 1.0_f32 } else { 0.8 })
+            .opacity(opacity)
             .into(),
-        None => tile(app, width, height),
+        (None, Some(hero)) => stack![
+            image(image::Handle::from_path(hero))
+                .width(width)
+                .height(height)
+                .content_fit(ContentFit::Cover)
+                .border_radius(theme::RADIUS)
+                .opacity(opacity),
+            container(name_on_art(app))
+                .center_x(width)
+                .center_y(height)
+                .padding(14)
+                .style(theme::cover_tint),
+        ]
+        .into(),
+        (None, None) => tile(app, width, height),
     };
 
     let mut layers = stack![cover];
 
-    let badges = badges(app, state);
-    if let Some(badges) = badges {
-        layers = layers.push(container(badges).padding(8));
+    if let Some(badges) = badges(app, demo_of, width, state) {
+        layers = layers.push(container(badges).padding(8).width(Fill).clip(true));
     }
     if state.hovered || working {
         layers = layers.push(
             container(
-                container(
-                    column![
-                        container(
-                            text(&app.name)
-                                .size(theme::META)
-                                .font(theme::SEMIBOLD)
-                                .wrapping(text::Wrapping::WordOrGlyph)
-                        )
-                        .max_height(36)
-                        .clip(true),
-                        action(app, state),
-                    ]
-                    .spacing(8),
-                )
-                .padding(10)
-                .width(Fill)
-                .style(theme::scrim),
+                container(action(app, state))
+                    .padding(10)
+                    .width(Fill)
+                    .style(theme::scrim),
             )
             .width(Fill)
             .align_bottom(Fill),
@@ -207,69 +271,105 @@ fn card<'a>(app: &'a OwnedApp, metrics: &Metrics, state: &RowState<'a>) -> Eleme
             .style(theme::card_frame(state.hovered)),
     );
 
-    let id = app.appid;
-    mouse_area(container(layers).width(width).height(height))
-        .on_press(Message::OpenGame(id))
-        .on_enter(Message::Hover(id, state.spot, true))
-        .on_exit(Message::Hover(id, state.spot, false))
-        .into()
-}
-
-/// A stand-in for a cover Steam doesn't have: a gradient picked from the app
-/// id, with the name on it.
-fn tile<'a>(app: &'a OwnedApp, width: f32, height: f32) -> Element<'a, Message> {
-    container(
+    let lit = installed || state.hovered;
+    let title = container(
         text(&app.name)
-            .size(15)
-            .font(theme::BOLD)
-            .align_x(Center)
+            .size(theme::META)
+            .font(if installed { theme::MEDIUM } else { theme::BODY })
+            .style(theme::colored(if lit { theme::TEXT } else { theme::MUTED }))
             .wrapping(text::Wrapping::WordOrGlyph),
     )
-    .center_x(width)
-    .center_y(height)
-    .padding(14)
-    .style(theme::tile(seeded_color(u64::from(app.appid))))
+    .width(width)
+    .height(TITLE_LINES)
+    .clip(true);
+
+    let id = app.appid;
+    mouse_area(
+        column![container(layers).width(width).height(height), title]
+            .spacing(TITLE_GAP)
+            .width(width),
+    )
+    .on_press(Message::OpenGame(id))
+    .on_enter(Message::Hover(id, state.spot, true))
+    .on_exit(Message::Hover(id, state.spot, false))
     .into()
 }
 
+/// The name, large, on a cover made from other art.
+fn name_on_art(app: &OwnedApp) -> text::Text<'_> {
+    text(&app.name)
+        .size(15)
+        .font(theme::BOLD)
+        .align_x(Center)
+        .wrapping(text::Wrapping::WordOrGlyph)
+}
+
+/// A stand-in for a cover when Steam has neither a cover nor a hero: a
+/// gradient picked from the app id, with the name on it.
+fn tile<'a>(app: &'a OwnedApp, width: f32, height: f32) -> Element<'a, Message> {
+    container(name_on_art(app))
+        .center_x(width)
+        .center_y(height)
+        .padding(14)
+        .style(theme::tile(seeded_color(u64::from(app.appid))))
+        .into()
+}
+
 /// What to flag on a cover: a running game, an update, a kind that isn't a
-/// game. Which build is installed is told on the game page, not on every cover.
-fn badges<'a>(app: &OwnedApp, state: &RowState<'a>) -> Option<Element<'a, Message>> {
-    let mut labels: Vec<(&'static str, Color)> = Vec::new();
-    let mut add = |label, color| labels.push((label, color));
+/// game (and, for a demo, which game). Which build is installed is told on
+/// the game page, not on every cover.
+fn badges<'a>(
+    app: &OwnedApp,
+    demo_of: Option<&OwnedApp>,
+    width: f32,
+    state: &RowState<'a>,
+) -> Option<Element<'a, Message>> {
+    let mut labels: Vec<(Cow<'static, str>, Color)> = Vec::new();
+    let mut add = |label: Cow<'static, str>, color| labels.push((label, color));
     if matches!(state.game, Some(GameState::Running)) {
-        add("Running", theme::IN_GAME);
+        add("Running".into(), theme::IN_GAME);
     }
     if matches!(state.game, Some(GameState::Failed { .. })) {
-        add("Didn't start", theme::DANGER);
+        add("Didn't start".into(), theme::DANGER);
     }
     if let Some(InstallState::Installed {
         update_available: true, ..
     }) = state.install
     {
-        add("Update", theme::ACCENT_HOVER);
+        add("Update".into(), theme::ACCENT_HOVER);
     }
     if app.kind != AppKind::Game {
-        add(
-            match app.kind {
-                AppKind::Application => "App",
-                AppKind::Tool => "Tool",
-                AppKind::Demo => "Demo",
-                AppKind::Dlc => "DLC",
-                _ => "Other",
-            },
-            theme::MUTED,
-        );
+        let kind = match app.kind {
+            AppKind::Application => "App",
+            AppKind::Tool => "Tool",
+            AppKind::Demo => "Demo",
+            AppKind::Dlc => "DLC",
+            _ => "Other",
+        };
+        let label = match demo_of {
+            Some(game) => format!("{kind} · {}", game.name).into(),
+            None => kind.into(),
+        };
+        add(label, theme::MUTED);
     }
     if labels.is_empty() {
         return None;
     }
+    // A long label (a demo's game) is cut inside its pill, not at the cover's edge.
+    let widest = width - 16.0;
     Some(
         row(labels.into_iter().map(|(label, color)| {
-            container(text(label).size(theme::CAPS).font(theme::SEMIBOLD))
-                .padding([2, 7])
-                .style(theme::badge(color))
-                .into()
+            container(
+                text(label)
+                    .size(theme::CAPS)
+                    .font(theme::SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([2, 7])
+            .max_width(widest)
+            .clip(true)
+            .style(theme::badge(color))
+            .into()
         }))
         .spacing(4)
         .into(),
@@ -375,6 +475,22 @@ mod tests {
                 available - used
             );
             assert_eq!(m.height, (m.width * 1.5).floor());
+        }
+    }
+
+    #[test]
+    fn rows_leave_room_for_titles() {
+        let m = Metrics::new(1000.0);
+        assert_eq!(m.row_height(), m.height + CAPTION + GAP);
+    }
+
+    #[test]
+    fn the_shelf_fits_the_page() {
+        assert_eq!(shelf_fits(100.0), 1);
+        for width in [412.0, 960.0, 2560.0] {
+            let n = shelf_fits(width) as f32;
+            assert!(n * SHELF_WIDTH + (n - 1.0) * GAP <= width - SCROLLBAR, "{width}");
+            assert!((n + 1.0) * SHELF_WIDTH + n * GAP > width - SCROLLBAR, "{width}");
         }
     }
 
