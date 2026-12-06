@@ -200,34 +200,7 @@ async fn fetch_apps(conn: &Connection, appids: &[u32], cache: &mut LibraryCache)
     // Why apps came back without usable info, for the log.
     let (mut no_token, mut unknown, mut empty) = (0usize, 0usize, 0usize);
     for batch in appids.chunks(APP_BATCH) {
-        let tokens: CMsgClientPicsAccessTokenResponse = conn
-            .call(
-                EMsg::ClientPICSAccessTokenRequest,
-                &CMsgClientPicsAccessTokenRequest {
-                    appids: batch.to_vec(),
-                    ..Default::default()
-                },
-            )
-            .await?
-            .decode_body()?;
-        let token_for = |appid: u32| {
-            tokens
-                .app_access_tokens
-                .iter()
-                .find(|t| t.appid() == appid)
-                .and_then(|t| t.access_token)
-        };
-        let request = CMsgClientPicsProductInfoRequest {
-            apps: batch
-                .iter()
-                .map(|&appid| AppInfo {
-                    appid: Some(appid),
-                    access_token: token_for(appid),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        };
+        let request = apps_request(batch, &access_tokens(conn, batch).await?);
         for reply in product_info(conn, request).await? {
             unknown += reply.unknown_appids.len();
             for app in &reply.apps {
@@ -246,6 +219,55 @@ async fn fetch_apps(conn: &Connection, appids: &[u32], cache: &mut LibraryCache)
         tracing::warn!(no_token, unknown, empty, "apps without usable info");
     }
     Ok(fetched)
+}
+
+/// The full app info of `appid` (the text VDF under `"appinfo"`), or `None`
+/// if Steam has none to give this account.
+pub async fn app_info(conn: &Connection, appid: u32) -> steam_net::Result<Option<Vdf>> {
+    let request = apps_request(&[appid], &access_tokens(conn, &[appid]).await?);
+    for reply in product_info(conn, request).await? {
+        if let Some(app) = reply.apps.iter().find(|a| a.appid() == appid && !a.buffer().is_empty()) {
+            let text = String::from_utf8_lossy(app.buffer());
+            match vdf::parse_text(&text) {
+                Ok((_, root)) => return Ok(Some(root)),
+                Err(err) => tracing::warn!(appid, %err, "bad app info"),
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Access tokens for the apps that need one to see their info.
+async fn access_tokens(conn: &Connection, appids: &[u32]) -> steam_net::Result<HashMap<u32, u64>> {
+    let reply: CMsgClientPicsAccessTokenResponse = conn
+        .call(
+            EMsg::ClientPICSAccessTokenRequest,
+            &CMsgClientPicsAccessTokenRequest {
+                appids: appids.to_vec(),
+                ..Default::default()
+            },
+        )
+        .await?
+        .decode_body()?;
+    Ok(reply
+        .app_access_tokens
+        .iter()
+        .filter_map(|t| Some((t.appid(), t.access_token?)))
+        .collect())
+}
+
+fn apps_request(appids: &[u32], tokens: &HashMap<u32, u64>) -> CMsgClientPicsProductInfoRequest {
+    CMsgClientPicsProductInfoRequest {
+        apps: appids
+            .iter()
+            .map(|&appid| AppInfo {
+                appid: Some(appid),
+                access_token: tokens.get(&appid).copied(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
 }
 
 async fn product_info(

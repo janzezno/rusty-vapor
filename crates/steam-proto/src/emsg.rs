@@ -42,6 +42,8 @@ emsgs! {
     ClientLogOff = 706,
     ClientLogOnResponse = 751,
     ClientLoggedOff = 757,
+    ClientGetDepotDecryptionKey = 5438,
+    ClientGetDepotDecryptionKeyResponse = 5439,
     ClientNewLoginKey = 5463,
     ClientAccountInfo = 768,
     ClientLicenseList = 780,

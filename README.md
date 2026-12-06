@@ -33,6 +33,7 @@ Next: installing games.
 | `steam-proto` | Message types generated from the vendored `.proto` files |
 | `steam-net` | Server discovery, packet framing, connection, request/response matching |
 | `steam-auth` | Login flow and token storage |
+| `steam-content` | Depot keys, manifests, CDN chunk downloads (decrypt, decompress, verify), writing installs |
 | `steam-core` | Background client task (sign-in, reconnects), library loading and cache, VDF parser |
 | `app` | The iced desktop app (binary `rusty-vapor`) |
 

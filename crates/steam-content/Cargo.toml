@@ -1,0 +1,34 @@
+[package]
+name = "steam-content"
+description = "Steam content system: depot keys, manifests, CDN chunk downloads and installing them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes = "0.9.4"
+base64 = "0.23.1"
+bytes = "1.12.2"
+cbc = { version = "0.2.1", features = ["alloc"] }
+flate2 = "1.1.11"
+futures-util = "0.3.34"
+lzma-rs = "0.3.0"
+prost = "0.14.6"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+steam-net = { version = "0.1.0", path = "../steam-net" }
+steam-proto = { version = "0.1.0", path = "../steam-proto" }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "fs"] }
+tracing = "0.1.44"
+zstd = { version = "0.14.5", default-features = false }
+
+[dev-dependencies]
+lzma-rs = "0.3.0"
+sha1 = "0.11.0"
+tempfile = "3"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

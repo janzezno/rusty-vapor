@@ -18,3 +18,6 @@ publish = false
 crypto-bigint.opt-level = 3
 rsa.opt-level = 3
 flate2.opt-level = 3
+aes.opt-level = 3
+lzma-rs.opt-level = 3
+zstd-sys.opt-level = 3

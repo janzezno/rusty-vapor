@@ -11,6 +11,8 @@ const PROTOS: &[&str] = &[
     "steammessages_clientserver_login.proto",
     "steammessages_clientserver_appinfo.proto",
     "steammessages_auth.steamclient.proto",
+    "steammessages_contentsystem.steamclient.proto",
+    "content_manifest.proto",
 ];
 
 fn main() {
