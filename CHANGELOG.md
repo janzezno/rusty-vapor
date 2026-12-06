@@ -100,5 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   game's actions in place of plain buttons, with Install appearing on hover.
   The friends panel shows status dots on avatars, and incoming friend requests
   fold into one row. The sign-in screens were redone to match.
+- Your online status is now set from the account chip at the bottom of the nav
+  rail; the friends panel no longer repeats your name and avatar. Covers in the
+  library grid no longer say "Windows" (the list view and game page still do),
+  and each colour now means one thing: purple to act, green for playing, blue
+  for online.
 
 [Unreleased]: https://github.com/janzezno/rusty-vapor/commits/main
