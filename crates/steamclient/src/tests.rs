@@ -8,7 +8,12 @@ use std::os::unix::net::UnixListener;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use game_ipc::{Dlc, FromGame, InstalledApp, Logon, Session, ToGame, from_game, to_game};
+use std::sync::{Arc, Mutex};
+
+use game_ipc::{
+    Achievement, Dlc, FromGame, InstalledApp, Logon, RESULT_OK, Session, Stat, StatKind, StatValue, Stats, StatsStored,
+    ToGame, from_game, to_game,
+};
 
 use crate::callbacks::CallbackMsg;
 use crate::*;
@@ -55,6 +60,11 @@ fn string(s: *const c_char) -> String {
 
 /// The next callback's id, waiting up to a few seconds.
 fn next_callback(pipe: i32) -> Option<i32> {
+    next_callback_data(pipe).map(|(id, _)| id)
+}
+
+/// The next callback's id and data, waiting up to a few seconds.
+fn next_callback_data(pipe: i32) -> Option<(i32, Vec<u8>)> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         let mut msg = std::mem::MaybeUninit::<CallbackMsg>::uninit();
@@ -62,10 +72,12 @@ fn next_callback(pipe: i32) -> Option<i32> {
         if unsafe { Steam_BGetCallback(pipe, msg.as_mut_ptr()) } {
             // SAFETY: filled in on success.
             let msg = unsafe { msg.assume_init() };
-            let (user, id) = (msg.user, msg.id);
+            let (user, id, param, size) = (msg.user, msg.id, msg.param, msg.size);
             assert_eq!(user, 1);
+            // SAFETY: the callback's data stays valid until it is freed.
+            let data = unsafe { std::slice::from_raw_parts(param, size as usize) }.to_vec();
             assert!(Steam_FreeLastCallback(pipe));
-            return Some(id);
+            return Some((id, data));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -99,6 +111,7 @@ fn game_sees_the_account_through_the_interfaces() {
         userdata: userdata.to_string_lossy().into_owned(),
         ownership_ticket: ownership_ticket(),
     };
+    let (stored_tx, stored) = mpsc::channel::<Vec<StatValue>>();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let hello: FromGame = game_ipc::read_message(&mut stream).unwrap();
@@ -110,6 +123,26 @@ fn game_sees_the_account_through_the_interfaces() {
             msg: Some(to_game::Msg::Session(session)),
         };
         game_ipc::write_message(&mut stream, &reply).unwrap();
+        // Answers requests, as rusty-vapor would after asking Steam.
+        let writer = Arc::new(Mutex::new(stream.try_clone().unwrap()));
+        let answers = writer.clone();
+        let requests = std::thread::spawn(move || {
+            while let Ok(FromGame { msg: Some(msg) }) = game_ipc::read_message(&mut stream) {
+                let reply = match msg {
+                    from_game::Msg::RequestStats(_) => to_game::Msg::Stats(stats()),
+                    from_game::Msg::StoreStats(store) => {
+                        stored_tx.send(store.values).unwrap();
+                        to_game::Msg::StatsStored(StatsStored {
+                            eresult: RESULT_OK,
+                            reverted: vec![],
+                        })
+                    }
+                    from_game::Msg::Hello(_) => panic!("a second hello"),
+                };
+                let reply = ToGame { msg: Some(reply) };
+                game_ipc::write_message(&mut *answers.lock().unwrap(), &reply).unwrap();
+            }
+        });
         // Signed out when the test says so.
         wait.recv().unwrap();
         let logon = Logon {
@@ -119,8 +152,10 @@ fn game_sees_the_account_through_the_interfaces() {
         let msg = ToGame {
             msg: Some(to_game::Msg::Logon(logon)),
         };
-        game_ipc::write_message(&mut stream, &msg).unwrap();
+        game_ipc::write_message(&mut *writer.lock().unwrap(), &msg).unwrap();
         let _ = wait.recv();
+        writer.lock().unwrap().shutdown(std::net::Shutdown::Both).unwrap();
+        requests.join().unwrap();
     });
     crate::session::connect_to(&socket, "token").unwrap();
 
@@ -132,6 +167,13 @@ fn game_sees_the_account_through_the_interfaces() {
     let user = call!(client, 2, fn(i32) -> i32, pipe);
     assert_eq!(user, 1);
     assert_eq!(next_callback(pipe), Some(101), "SteamServersConnected_t");
+    // The stats were asked for on connecting, as Steam does for a starting game.
+    let (id, data) = next_callback_data(pipe).unwrap();
+    assert_eq!(id, 1101, "UserStatsReceived_t");
+    assert_eq!(data.len(), 20);
+    assert_eq!(&data[0..8], &10u64.to_le_bytes());
+    assert_eq!(&data[8..12], &RESULT_OK.to_le_bytes());
+    assert_eq!(&data[12..20], &STEAMID.to_le_bytes());
 
     // ISteamUser023: BLoggedOn 1, GetSteamID 2, GetUserDataFolder 6, UserHasLicenseForApp 18.
     let steam_user = call!(
@@ -259,6 +301,8 @@ fn game_sees_the_account_through_the_interfaces() {
     );
     assert_eq!(ticket_data(10, 100, at, ticket.as_mut_ptr()), 0, "too small a buffer");
 
+    user_stats(client, user, pipe, &stored);
+
     // The same version gives the same object.
     assert_eq!(interface(c"SteamFriends017"), friends);
     // A version we don't implement is still "known", and its methods return 0.
@@ -276,4 +320,156 @@ fn game_sees_the_account_through_the_interfaces() {
     assert!(call!(client, 23, fn() -> bool));
     drop(go);
     server.join().unwrap();
+}
+
+/// What the fake rusty-vapor says the game's stats are.
+fn stats() -> Stats {
+    let achievement = |name: &str, bit, unlock_time| Achievement {
+        name: name.into(),
+        block: 1,
+        bit,
+        display_name: format!("{name} shown"),
+        description: "Lose a game".into(),
+        hidden: bit == 1,
+        unlock_time,
+    };
+    Stats {
+        eresult: RESULT_OK,
+        stats: vec![
+            Stat {
+                id: 2,
+                name: "kills".into(),
+                kind: StatKind::Int as i32,
+                value: 5,
+                default: 0,
+                increment_only: true,
+            },
+            Stat {
+                id: 3,
+                name: "speed".into(),
+                kind: StatKind::Float as i32,
+                value: 1.5f32.to_bits(),
+                default: 0,
+                increment_only: false,
+            },
+        ],
+        achievements: vec![achievement("ACH_WIN", 0, 100), achievement("ACH_LOSE", 1, 0)],
+    }
+}
+
+/// STEAMUSERSTATS_INTERFACE_VERSION012, with the stats from [`stats`].
+fn user_stats(client: *mut c_void, user: i32, pipe: i32, stored: &mpsc::Receiver<Vec<StatValue>>) {
+    // ISteamClient020: GetISteamUserStats 13.
+    let stats = call!(
+        client,
+        13,
+        fn(i32, i32, *const c_char) -> *mut c_void,
+        user,
+        pipe,
+        c"STEAMUSERSTATS_INTERFACE_VERSION012".as_ptr()
+    );
+    // GetStat 1, GetStat_2 2, SetStat 3, SetStat_2 4.
+    let (mut int, mut float) = (0i32, 0f32);
+    assert!(call!(
+        stats,
+        1,
+        fn(*const c_char, *mut i32) -> bool,
+        c"kills".as_ptr(),
+        &mut int
+    ));
+    assert_eq!(int, 5);
+    assert!(
+        !call!(
+            stats,
+            1,
+            fn(*const c_char, *mut i32) -> bool,
+            c"speed".as_ptr(),
+            &mut int
+        ),
+        "not an int"
+    );
+    assert!(!call!(
+        stats,
+        1,
+        fn(*const c_char, *mut i32) -> bool,
+        c"nope".as_ptr(),
+        &mut int
+    ));
+    assert!(
+        !call!(stats, 3, fn(*const c_char, i32) -> bool, c"kills".as_ptr(), 4),
+        "increment-only"
+    );
+    assert!(call!(stats, 3, fn(*const c_char, i32) -> bool, c"kills".as_ptr(), 6));
+    assert!(call!(
+        stats,
+        2,
+        fn(*const c_char, *mut f32) -> bool,
+        c"speed".as_ptr(),
+        &mut float
+    ));
+    assert_eq!(float, 1.5);
+    assert!(call!(stats, 4, fn(*const c_char, f32) -> bool, c"speed".as_ptr(), 2.5));
+    assert!(call!(
+        stats,
+        2,
+        fn(*const c_char, *mut f32) -> bool,
+        c"speed".as_ptr(),
+        &mut float
+    ));
+    assert_eq!(float, 2.5);
+
+    // GetNumAchievements 14, GetAchievementName 15, GetAchievementDisplayAttribute 12,
+    // GetAchievementAndUnlockTime 9.
+    assert_eq!(call!(stats, 14, fn() -> u32), 2);
+    assert_eq!(string(call!(stats, 15, fn(u32) -> *const c_char, 1)), "ACH_LOSE");
+    let attribute = |key: &CStr| {
+        string(call!(
+            stats,
+            12,
+            fn(*const c_char, *const c_char) -> *const c_char,
+            c"ACH_LOSE".as_ptr(),
+            key.as_ptr()
+        ))
+    };
+    assert_eq!(attribute(c"name"), "ACH_LOSE shown");
+    assert_eq!(attribute(c"desc"), "Lose a game");
+    assert_eq!(attribute(c"hidden"), "1");
+    let (mut achieved, mut time) = (false, 0u32);
+    assert!(call!(
+        stats,
+        9,
+        fn(*const c_char, *mut bool, *mut u32) -> bool,
+        c"ACH_WIN".as_ptr(),
+        &mut achieved,
+        &mut time
+    ));
+    assert_eq!((achieved, time), (true, 100));
+
+    // SetAchievement 7, GetAchievement 6, StoreStats 10.
+    assert!(call!(stats, 7, fn(*const c_char) -> bool, c"ACH_LOSE".as_ptr()));
+    assert!(call!(
+        stats,
+        6,
+        fn(*const c_char, *mut bool) -> bool,
+        c"ACH_LOSE".as_ptr(),
+        &mut achieved
+    ));
+    assert!(achieved);
+    assert!(call!(stats, 10, fn() -> bool));
+    let values = stored.recv_timeout(Duration::from_secs(5)).unwrap();
+    let values: Vec<_> = values.iter().map(|v| (v.id, v.value)).collect();
+    assert_eq!(
+        values,
+        [(1, 0b11), (2, 6), (3, 2.5f32.to_bits())],
+        "the block holds both bits"
+    );
+    assert_eq!(next_callback(pipe), Some(1102), "UserStatsStored_t");
+    let (id, data) = next_callback_data(pipe).unwrap();
+    assert_eq!(id, 1103, "UserAchievementStored_t");
+    assert_eq!(data.len(), 148);
+    assert_eq!(&data[9..18], b"ACH_LOSE\0");
+    // Nothing changed since: stored at once, without asking Steam.
+    assert!(call!(stats, 10, fn() -> bool));
+    assert_eq!(next_callback(pipe), Some(1102));
+    assert!(stored.try_recv().is_err());
 }

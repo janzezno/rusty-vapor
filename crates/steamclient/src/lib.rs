@@ -42,6 +42,8 @@ mod interfaces;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod session;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod stats;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod user;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod utils;

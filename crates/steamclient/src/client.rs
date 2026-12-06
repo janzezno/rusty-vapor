@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_void};
 
 use crate::callbacks;
 use crate::interfaces::{self, Code, Slot, Version};
-use crate::session;
+use crate::{session, stats};
 
 pub const CODE: Code = &[
     ("CreateSteamPipe", create_steam_pipe as Slot),
@@ -55,6 +55,7 @@ extern "C" fn connect_to_global_user(_: *mut c_void, pipe: i32) -> i32 {
     let user = callbacks::connect_user(pipe);
     if user != 0 && session::get().logged_on() {
         callbacks::post_to(pipe, callbacks::STEAM_SERVERS_CONNECTED, &[0]);
+        stats::on_user_connected(pipe);
     }
     user
 }

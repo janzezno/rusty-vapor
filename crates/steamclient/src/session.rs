@@ -3,7 +3,9 @@
 //! [`get`] connects on first use: to the socket in [`game_ipc::ENV_SOCKET`],
 //! with the token in [`game_ipc::ENV_TOKEN`]. The [`Session`] that comes back
 //! doesn't change, except for the sign-in state, which a reader thread keeps
-//! up to date (and reports to the game as callbacks). Without rusty-vapor
+//! up to date (and reports to the game as callbacks). The same thread takes
+//! rusty-vapor's answers about stats to [`crate::stats`]; requests go out
+//! through [`Session::send`]. Without rusty-vapor
 //! (the game was started some other way, or the socket is gone) the shim
 //! still works, as an offline client that knows only the app id.
 
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use game_ipc::{FromGame, Hello, ToGame, from_game, to_game};
 
-use crate::callbacks;
+use crate::{callbacks, stats};
 
 /// How long to wait for rusty-vapor to answer. Games call `SteamAPI_Init` on
 /// their main thread, so not long.
@@ -43,6 +45,8 @@ pub struct Session {
     pub started: Instant,
     logged_on: AtomicBool,
     steamid: AtomicU64,
+    /// Where requests to rusty-vapor go; `None` offline.
+    writer: Mutex<Option<UnixStream>>,
 }
 
 pub struct Installed {
@@ -81,8 +85,18 @@ pub fn connect_to(path: &Path, token: &str) -> io::Result<&'static Session> {
     Ok(start(session, Some(stream)))
 }
 
-fn start(session: Session, stream: Option<UnixStream>) -> &'static Session {
+fn start(mut session: Session, stream: Option<UnixStream>) -> &'static Session {
+    let writer = stream.as_ref().map(UnixStream::try_clone);
+    match writer {
+        Some(Ok(writer)) => session.writer = Mutex::new(Some(writer)),
+        Some(Err(err)) => log!("can't send requests to rusty-vapor: {err}"),
+        None => {}
+    }
     let session = SESSION.get_or_init(|| session);
+    if session.logged_on() {
+        // As Steam does for a game that starts: its stats come without asking.
+        stats::request();
+    }
     if let Some(stream) = stream {
         let spawned = std::thread::Builder::new()
             .name("rusty-vapor-ipc".into())
@@ -141,7 +155,16 @@ fn read_updates(session: &Session, mut stream: UnixStream) {
                     session.steamid.store(logon.steamid, Ordering::Relaxed);
                 }
                 session.set_logged_on(logon.logged_on);
+                if logon.logged_on && !stats::loaded() {
+                    stats::request();
+                }
             }
+            Ok(ToGame {
+                msg: Some(to_game::Msg::Stats(got)),
+            }) => stats::received(session, got),
+            Ok(ToGame {
+                msg: Some(to_game::Msg::StatsStored(stored)),
+            }) => stats::stored(session, stored),
             Ok(_) => {}
             Err(err) => {
                 if err.kind() != io::ErrorKind::UnexpectedEof {
@@ -173,6 +196,24 @@ impl Session {
             started: Instant::now(),
             logged_on: AtomicBool::new(false),
             steamid: AtomicU64::new(0),
+            writer: Mutex::new(None),
+        }
+    }
+
+    /// Sends `msg` to rusty-vapor. `false` if not connected, or the write failed.
+    pub fn send(&self, msg: from_game::Msg) -> bool {
+        let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(stream) = writer.as_mut() else {
+            return false;
+        };
+        let msg = FromGame { msg: Some(msg) };
+        match game_ipc::write_message(stream, &msg) {
+            Ok(()) => true,
+            Err(err) => {
+                log!("lost rusty-vapor: {err}");
+                *writer = None;
+                false
+            }
         }
     }
 
@@ -246,6 +287,7 @@ impl From<game_ipc::Session> for Session {
             started: Instant::now(),
             logged_on: AtomicBool::new(s.logged_on),
             steamid: AtomicU64::new(s.steamid),
+            writer: Mutex::new(None),
         }
     }
 }

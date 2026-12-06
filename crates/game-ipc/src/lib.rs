@@ -4,7 +4,9 @@
 //! path in [`ENV_SOCKET`] and a token in [`ENV_TOKEN`]. The shim inside the
 //! game connects, sends [`Hello`] with the token, and gets a [`Session`]: what
 //! the shim needs to answer most Steamworks calls on its own. Later changes
-//! (signing in or out) follow as more [`ToGame`] messages.
+//! (signing in or out) follow as more [`ToGame`] messages. Stats and
+//! achievements go through rusty-vapor to Steam: [`RequestStats`] is answered
+//! by [`Stats`], and [`StoreStats`] by [`StatsStored`].
 //!
 //! Each message is a protobuf, preceded by its length as a little-endian
 //! `u32`. This crate only uses `std` and `prost`, so the shim stays small.
@@ -23,7 +25,7 @@ pub const MAX_FRAME: usize = 16 << 20;
 /// From the game to rusty-vapor.
 #[derive(Clone, PartialEq, Message)]
 pub struct FromGame {
-    #[prost(oneof = "from_game::Msg", tags = "1")]
+    #[prost(oneof = "from_game::Msg", tags = "1, 2, 3")]
     pub msg: Option<from_game::Msg>,
 }
 
@@ -32,13 +34,17 @@ pub mod from_game {
     pub enum Msg {
         #[prost(message, tag = "1")]
         Hello(super::Hello),
+        #[prost(message, tag = "2")]
+        RequestStats(super::RequestStats),
+        #[prost(message, tag = "3")]
+        StoreStats(super::StoreStats),
     }
 }
 
 /// From rusty-vapor to the game.
 #[derive(Clone, PartialEq, Message)]
 pub struct ToGame {
-    #[prost(oneof = "to_game::Msg", tags = "1, 2")]
+    #[prost(oneof = "to_game::Msg", tags = "1, 2, 3, 4")]
     pub msg: Option<to_game::Msg>,
 }
 
@@ -49,6 +55,10 @@ pub mod to_game {
         Session(super::Session),
         #[prost(message, tag = "2")]
         Logon(super::Logon),
+        #[prost(message, tag = "3")]
+        Stats(super::Stats),
+        #[prost(message, tag = "4")]
+        StatsStored(super::StatsStored),
     }
 }
 
@@ -127,6 +137,107 @@ pub struct Logon {
     /// The account's id, which may only now be known.
     #[prost(fixed64, tag = "2")]
     pub steamid: u64,
+}
+
+/// Asks for the player's stats and achievements in the game.
+#[derive(Clone, PartialEq, Message)]
+pub struct RequestStats {}
+
+/// `EResult::OK`.
+pub const RESULT_OK: i32 = 1;
+/// `EResult::NoConnection`: rusty-vapor isn't signed in.
+pub const RESULT_NO_CONNECTION: i32 = 3;
+
+/// The player's stats and achievements in the game, with what the game's
+/// schema says about them.
+#[derive(Clone, PartialEq, Message)]
+pub struct Stats {
+    /// Steam's `EResult`; the lists are empty unless it is [`RESULT_OK`].
+    #[prost(int32, tag = "1")]
+    pub eresult: i32,
+    #[prost(message, repeated, tag = "2")]
+    pub stats: Vec<Stat>,
+    #[prost(message, repeated, tag = "3")]
+    pub achievements: Vec<Achievement>,
+}
+
+/// What kind of number a stat holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
+#[repr(i32)]
+pub enum StatKind {
+    Int = 0,
+    Float = 1,
+    /// A float Steam averages over time.
+    AvgRate = 2,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Stat {
+    #[prost(uint32, tag = "1")]
+    pub id: u32,
+    /// The API name the game uses.
+    #[prost(string, tag = "2")]
+    pub name: String,
+    #[prost(enumeration = "StatKind", tag = "3")]
+    pub kind: i32,
+    /// The value's bits: an `i32` for [`StatKind::Int`], else an `f32`.
+    #[prost(fixed32, tag = "4")]
+    pub value: u32,
+    /// The value it starts at, and is reset to, in the same form.
+    #[prost(fixed32, tag = "5")]
+    pub default: u32,
+    /// The value may only grow.
+    #[prost(bool, tag = "6")]
+    pub increment_only: bool,
+}
+
+/// An achievement is one bit of a stat (its block), as Steam stores them.
+#[derive(Clone, PartialEq, Message)]
+pub struct Achievement {
+    /// The API name the game uses.
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(uint32, tag = "2")]
+    pub block: u32,
+    #[prost(uint32, tag = "3")]
+    pub bit: u32,
+    /// In the session's language when the schema has it.
+    #[prost(string, tag = "4")]
+    pub display_name: String,
+    #[prost(string, tag = "5")]
+    pub description: String,
+    #[prost(bool, tag = "6")]
+    pub hidden: bool,
+    /// When it was unlocked, Unix time; 0 while locked.
+    #[prost(fixed32, tag = "7")]
+    pub unlock_time: u32,
+}
+
+/// A stat's new value; for an achievement block, all its bits.
+#[derive(Clone, Copy, PartialEq, Message)]
+pub struct StatValue {
+    #[prost(uint32, tag = "1")]
+    pub id: u32,
+    #[prost(fixed32, tag = "2")]
+    pub value: u32,
+}
+
+/// Stats and achievement blocks the game changed, to keep on Steam.
+#[derive(Clone, PartialEq, Message)]
+pub struct StoreStats {
+    #[prost(message, repeated, tag = "1")]
+    pub values: Vec<StatValue>,
+}
+
+/// The answer to [`StoreStats`].
+#[derive(Clone, PartialEq, Message)]
+pub struct StatsStored {
+    /// Steam's `EResult`.
+    #[prost(int32, tag = "1")]
+    pub eresult: i32,
+    /// Values Steam refused, and the values it kept instead.
+    #[prost(message, repeated, tag = "2")]
+    pub reverted: Vec<StatValue>,
 }
 
 /// `msg` with its length in front, ready to write.

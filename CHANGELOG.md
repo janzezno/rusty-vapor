@@ -49,6 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rusty-vapor asks Steam for its ownership ticket and hands it to the game.
   The ticket is kept in `~/.local/share/rusty-vapor/tickets`, so such games
   also start offline later, until the ticket expires.
+- Achievements and stats in games, while signed in: a game gets the player's
+  stats and achievements when it starts, and those it changes or unlocks are
+  kept on Steam. An unlocked achievement shows as a desktop notification, in
+  place of the official client's in-game overlay. Leaderboards, global stats and stats while offline are not
+  done yet.
 
 ### Changed
 

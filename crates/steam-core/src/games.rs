@@ -53,8 +53,10 @@ pub struct LaunchInfo {
 }
 
 /// What games are told about the account, through the shim.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Account {
+    /// The connection while signed in, for games' requests to Steam.
+    pub conn: Option<steam_net::Connection>,
     /// 0 if not known.
     pub steamid: u64,
     pub persona_name: String,

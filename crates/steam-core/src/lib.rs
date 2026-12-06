@@ -15,7 +15,10 @@ pub mod installs;
 pub mod ipc;
 pub mod launch;
 pub mod library;
+#[cfg(target_os = "linux")]
+mod notify;
 pub mod runner;
+pub mod stats;
 pub mod steam_home;
 pub mod tickets;
 pub mod vdf;

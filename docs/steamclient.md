@@ -126,6 +126,30 @@ signature right after the part whose length is the ticket's first `u32`.
 rusty-vapor fetches the ticket at each start while signed in, keeps the last
 one (`crates/steam-core/src/tickets.rs`), and passes it in the session.
 
+## Stats and achievements
+
+The shim implements `STEAMUSERSTATS_INTERFACE_VERSION010` to `013` (older
+versions get the do-nothing object). When the game connects while signed in,
+the shim asks rusty-vapor for the stats right away: `013` dropped
+`RequestCurrentStats`, so games wait for `UserStatsReceived_t` (1101) without
+asking. rusty-vapor sends `ClientGetUserStats` (EMsg 818, answered by 819)
+with `schema_local_version` -1, so the schema always comes, and decodes it
+(`crates/steam-core/src/stats.rs`) into stats and achievements for the shim.
+In all 187 schemas checked (from an official client's cache), `type` is a
+name (`INT`, `FLOAT`, `AVGRATE`, `ACHIEVEMENTS`) rather than a number, and an
+achievement is a bit of its block's value. Reads and changes stay in the
+shim until `StoreStats`. That sends the changed values (whole blocks for
+achievements) as `ClientStoreUserStats2` (5466, answered by 821) with the
+`crc_stats` of the last answer, then posts `UserStatsStored_t` (1102), and
+`UserAchievementStored_t` (1103) for each achievement unlocked. The structs
+are packed to 4 bytes: 1101 is 20 bytes, 1102 is 12, and 1103 is 148, with the
+name at offset 9 and the progress at 140.
+
+The official client shows unlocks in its in-game overlay. rusty-vapor has
+none: it keeps each game's last stats, works out from a successful store which
+achievements went from locked to unlocked (`stats::apply`), and shows each as
+a desktop notification (`org.freedesktop.Notifications` on the session bus).
+
 ## How rusty-vapor uses this
 
 See `crates/steam-core/src/steam_home.rs`: each game gets a private

@@ -417,7 +417,9 @@ impl Client {
     async fn stay_online(&mut self, online: Online) -> Ended {
         let steamid = online.conn.steamid().0;
         let name = online.account_name.clone();
+        let conn = online.conn.clone();
         self.update_games(|a| {
+            a.conn = Some(conn);
             a.steamid = steamid;
             a.logged_on = true;
             if a.persona_name.is_empty() {
@@ -427,6 +429,7 @@ impl Client {
         let ended = self.online_loop(online).await;
         self.update_games(|a| {
             a.logged_on = false;
+            a.conn = None;
             if matches!(ended, Ended::Logout(_)) {
                 // Keep what the games show from the library and installs.
                 *a = Account {

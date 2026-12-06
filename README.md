@@ -35,9 +35,11 @@ Linux (x86-64), rusty-vapor gives these games a stand-in of its own,
 `libsteamclient.so`, so they start without the official client and see your
 account, the DLC you own and where games are installed. Games wrapped in
 Steam's DRM get their ownership ticket, fetched when you start them while
-signed in and kept for offline starts. Not there yet:
-achievements and stats, auth tickets (needed by most online multiplayer) and
-Steam Cloud. Each game gets the stand-in through a private view of `~/.steam`,
+signed in and kept for offline starts. Achievements and stats work while
+signed in: games read them, and what they unlock or change is kept on Steam;
+an unlocked achievement shows as a desktop notification.
+Not there yet: stats while offline, leaderboards, auth tickets (needed by most
+online multiplayer) and Steam Cloud. Each game gets the stand-in through a private view of `~/.steam`,
 which needs unprivileged user namespaces (allowed on Arch and Fedora, restricted
 by default on Ubuntu 24.04). Where it can't be used, Steamworks games are marked
 "May need Steam" and need the official client running.

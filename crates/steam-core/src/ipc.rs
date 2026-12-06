@@ -6,7 +6,8 @@
 //! game's ownership ticket if there is one. A shim that
 //! connects with a known token gets a [`Session`] for that game, built from
 //! the [`Account`] the client keeps up to date, and then a [`Logon`] message
-//! whenever the sign-in state changes. See the `game-ipc` crate for the
+//! whenever the sign-in state changes. Requests for stats go to Steam
+//! through the account's connection. See the `game-ipc` crate for the
 //! messages.
 
 use std::collections::HashMap;
@@ -15,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use game_ipc::{Dlc, FromGame, InstalledApp, Logon, Session, ToGame, from_game, to_game};
+use game_ipc::{
+    Dlc, FromGame, InstalledApp, Logon, RESULT_NO_CONNECTION, Session, Stats, StatsStored, ToGame, from_game, to_game,
+};
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
@@ -23,6 +26,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::games::Account;
 use crate::library::AppKind;
+use crate::stats;
 
 /// A shim gets this long to say who it is.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -190,14 +194,21 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
     tracing::info!(appid, pid = hello.pid, "game connected");
 
     let mut account = inner.account.subscribe();
-    let (session, mut sent) = {
+    let (session, mut sent, name) = {
         let account = account.borrow_and_update();
+        let name = account.apps.iter().find(|a| a.appid == appid).map(|a| a.name.clone());
         (
             session(&account, &grant, &inner.userdata),
             (account.logged_on, account.steamid),
+            name,
         )
     };
     write(&mut writer, &to_game::Msg::Session(session)).await?;
+    let mut game = Game {
+        appid,
+        name: name.unwrap_or_else(|| format!("App {appid}")),
+        stats: stats::GameStats::default(),
+    };
 
     // Read on a task of its own: a read cut off half-way would lose bytes.
     let (msg_tx, mut msgs) = mpsc::channel(16);
@@ -228,8 +239,16 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
                 }
             }
             msg = msgs.recv() => match msg {
-                // Nothing else is asked of us yet.
-                Some(Ok(msg)) => tracing::debug!(appid, ?msg, "ignoring message from game"),
+                Some(Ok(FromGame { msg: Some(msg) })) => {
+                    let conn = {
+                        let account = account.borrow();
+                        account.conn.clone().filter(|_| account.logged_on)
+                    };
+                    if let Some(reply) = answer(&mut game, msg, conn).await {
+                        write(&mut writer, &reply).await?;
+                    }
+                }
+                Some(Ok(_)) => {}
                 Some(Err(err)) if err.kind() == io::ErrorKind::UnexpectedEof => {
                     tracing::info!(appid, pid = hello.pid, "game disconnected");
                     return Ok(());
@@ -239,6 +258,101 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
             },
         }
     }
+}
+
+/// A connected game, as far as its requests go.
+struct Game {
+    appid: u32,
+    name: String,
+    /// As Steam last sent them, with the game's stores since.
+    stats: stats::GameStats,
+}
+
+/// Answers a request from the game, asking Steam through `conn` (if signed in).
+async fn answer(game: &mut Game, msg: from_game::Msg, conn: Option<steam_net::Connection>) -> Option<to_game::Msg> {
+    const FAIL: i32 = 2;
+    let appid = game.appid;
+    Some(match msg {
+        from_game::Msg::Hello(_) => return None,
+        from_game::Msg::RequestStats(_) => {
+            let stats = match conn {
+                None => Stats {
+                    eresult: RESULT_NO_CONNECTION,
+                    ..Stats::default()
+                },
+                Some(conn) => match stats::fetch(&conn, appid, LANGUAGE).await {
+                    Ok(got) => {
+                        tracing::info!(
+                            appid,
+                            eresult = got.stats.eresult,
+                            stats = got.stats.stats.len(),
+                            achievements = got.stats.achievements.len(),
+                            "game's stats"
+                        );
+                        game.stats = got.clone();
+                        got.stats
+                    }
+                    Err(err) => {
+                        tracing::warn!(appid, %err, "could not get the game's stats");
+                        Stats {
+                            eresult: FAIL,
+                            ..Stats::default()
+                        }
+                    }
+                },
+            };
+            to_game::Msg::Stats(stats)
+        }
+        from_game::Msg::StoreStats(store) => {
+            let stored = match conn {
+                None => StatsStored {
+                    eresult: RESULT_NO_CONNECTION,
+                    reverted: vec![],
+                },
+                Some(conn) => match stats::store(&conn, appid, game.stats.crc, &store.values).await {
+                    Ok(stored) => {
+                        tracing::info!(
+                            appid,
+                            values = store.values.len(),
+                            eresult = stored.eresult,
+                            reverted = stored.reverted.len(),
+                            "stored the game's stats"
+                        );
+                        game.stats.crc = stored.crc;
+                        if stored.eresult == game_ipc::RESULT_OK {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_secs() as u32);
+                            let unlocked = stats::apply(&mut game.stats.stats, &store.values, &stored.reverted, now);
+                            for a in unlocked {
+                                tracing::info!(appid, achievement = %a.name, "achievement unlocked");
+                                let title = match a.display_name.as_str() {
+                                    "" => a.name,
+                                    shown => shown.to_owned(),
+                                };
+                                let body = format!("{}\n{}", game.name, a.description);
+                                tokio::spawn(async move {
+                                    crate::notify::show(&format!("Achievement unlocked: {title}"), &body).await;
+                                });
+                            }
+                        }
+                        StatsStored {
+                            eresult: stored.eresult,
+                            reverted: stored.reverted,
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(appid, %err, "could not store the game's stats");
+                        StatsStored {
+                            eresult: FAIL,
+                            reverted: vec![],
+                        }
+                    }
+                },
+            };
+            to_game::Msg::StatsStored(stored)
+        }
+    })
 }
 
 async fn read<M: Message + Default>(r: &mut (impl AsyncRead + Unpin)) -> io::Result<M> {
@@ -363,6 +477,42 @@ mod tests {
         assert_eq!(
             session(&online, &grant(Some(ticket)), userdata).steamid,
             76561197960287931
+        );
+    }
+
+    #[tokio::test]
+    async fn stats_need_a_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ipc = Ipc::start(tmp.path().join("ipc.sock"), tmp.path().join("userdata")).unwrap();
+        let token = ipc.register(10, None);
+        let path = ipc.path().to_path_buf();
+        let replies = tokio::task::spawn_blocking(move || {
+            let mut stream = connect(&path, &token);
+            let _session: ToGame = game_ipc::read_message(&mut stream).unwrap();
+            let mut ask = |msg| {
+                game_ipc::write_message(&mut stream, &FromGame { msg: Some(msg) }).unwrap();
+                game_ipc::read_message::<ToGame>(&mut stream).unwrap().msg
+            };
+            let stats = ask(from_game::Msg::RequestStats(game_ipc::RequestStats {}));
+            let values = vec![game_ipc::StatValue { id: 1, value: 1 }];
+            let stored = ask(from_game::Msg::StoreStats(game_ipc::StoreStats { values }));
+            (stats, stored)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            replies.0,
+            Some(to_game::Msg::Stats(Stats {
+                eresult: RESULT_NO_CONNECTION,
+                ..Stats::default()
+            }))
+        );
+        assert_eq!(
+            replies.1,
+            Some(to_game::Msg::StatsStored(StatsStored {
+                eresult: RESULT_NO_CONNECTION,
+                reverted: vec![]
+            }))
         );
     }
 

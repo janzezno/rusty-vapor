@@ -10,6 +10,7 @@ const PROTOS: &[&str] = &[
     "steammessages_clientserver_2.proto",
     "steammessages_clientserver_login.proto",
     "steammessages_clientserver_appinfo.proto",
+    "steammessages_clientserver_userstats.proto",
     "steammessages_auth.steamclient.proto",
     "steammessages_contentsystem.steamclient.proto",
     "content_manifest.proto",
