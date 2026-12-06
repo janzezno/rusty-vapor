@@ -4,6 +4,7 @@
 //! keeps screen state, renders it, and turns button presses into commands.
 
 mod friends;
+mod game;
 mod grid;
 mod icons;
 mod library;
@@ -75,6 +76,7 @@ enum Message {
     Stop(u32),
     SetCompatTool(u32, String),
     Navigate(Page),
+    OpenGame(u32),
     /// The pointer entered (`true`) or left a library row.
     Hover(u32, library::Spot, bool),
     ToggleFriends,
@@ -268,6 +270,19 @@ impl App {
                 appid,
                 tool: Some(tool),
             }),
+            Message::OpenGame(appid) => {
+                self.page = Page::Game(appid);
+                self.hovered = None;
+                self.confirm_uninstall = None;
+                let wanted: Vec<_> = [ArtKind::Hero, ArtKind::Logo, ArtKind::Cover]
+                    .into_iter()
+                    .map(|kind| (appid, kind))
+                    .filter(|id| !self.art.contains_key(id) && self.art_requested.insert(*id))
+                    .collect();
+                if !wanted.is_empty() {
+                    self.send(Command::WantArt(wanted));
+                }
+            }
             Message::Navigate(page) => {
                 self.page = page;
                 self.hovered = None;
@@ -439,6 +454,7 @@ impl App {
     fn signed_in_view(&self) -> Element<'_, Message> {
         let page = match self.page {
             Page::Library => self.library_view(),
+            Page::Game(appid) => self.game_view(appid),
             Page::Store => shell::store(),
             Page::Downloads => shell::downloads(),
             Page::Settings => shell::settings(),
@@ -465,7 +481,19 @@ impl App {
             })
             .count();
 
-        let mut middle = row![shell::rail(self.page, account, busy), page].height(Fill);
+        let mut middle = row![
+            shell::rail(
+                if matches!(self.page, Page::Game(_)) {
+                    Page::Library
+                } else {
+                    self.page
+                },
+                account,
+                busy
+            ),
+            page
+        ]
+        .height(Fill);
         if self.show_friends {
             middle = middle.push(friends::panel(
                 &self.friends,

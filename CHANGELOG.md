@@ -82,6 +82,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their name. Hovering a cover shows its Play, Install, Pause or Stop button; badges
   mark updates, Windows builds and running games. Filter chips (All, Installed,
   Not installed, Tools & DLC) and a sort (A–Z, Installed first) work in both views.
+- A page for each game (click a cover or a row): hero banner with the logo, a big
+  Play / Install / Update / Resume button with progress, launch options, the
+  compatibility tool and uninstall under "Manage", and the friends who are
+  playing it right now. News, screenshots, playtime and achievements are
+  placeholders for now.
 
 ### Changed
 

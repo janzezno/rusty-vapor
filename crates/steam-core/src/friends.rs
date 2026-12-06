@@ -391,6 +391,7 @@ impl Friends {
                             game_name(persona.appid).unwrap_or_else(|| "a game".into())
                         }
                     }),
+                    playing_appid: (presence == Presence::InGame && persona.appid != 0).then_some(persona.appid),
                     avatar: persona.avatar.and_then(&avatar),
                     last_seen: (persona.last_logoff != 0).then_some(persona.last_logoff),
                     unread: 0,
@@ -441,6 +442,8 @@ pub struct FriendRow {
     pub presence: Presence,
     /// What they play, when in game.
     pub playing: Option<String>,
+    /// The Steam app they play, when it is one.
+    pub playing_appid: Option<u32>,
     /// The avatar file, once downloaded.
     pub avatar: Option<PathBuf>,
     /// Unix time they were last online.
@@ -651,6 +654,7 @@ mod tests {
         let rows_now = rows(&friends);
         assert_eq!(rows_now[0].name, "bob"); // in game sorts first
         assert_eq!(rows_now[0].playing.as_deref(), Some("Team Fortress 2"));
+        assert_eq!(rows_now[0].playing_appid, Some(440));
         assert_eq!(friends.apps_played().collect::<Vec<_>>(), vec![440]);
 
         // An update without game fields keeps the game.

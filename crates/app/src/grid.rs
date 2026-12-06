@@ -206,6 +206,7 @@ fn card<'a>(app: &'a OwnedApp, metrics: &Metrics, state: &RowState<'a>) -> Eleme
 
     let id = app.appid;
     mouse_area(container(layers).width(width).height(height))
+        .on_press(Message::OpenGame(id))
         .on_enter(Message::Hover(id, state.spot, true))
         .on_exit(Message::Hover(id, state.spot, false))
         .into()

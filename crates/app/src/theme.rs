@@ -279,6 +279,14 @@ pub fn card_frame(hovered: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// The foot of a hero banner, fading into the page.
+pub fn hero_fade(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(vertical(Color { a: 0.0, ..SURFACE }, SURFACE)),
+        ..container::Style::default()
+    }
+}
+
 /// A label on a cover: dark, so it reads on any art.
 pub fn badge(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {

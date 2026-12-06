@@ -17,6 +17,8 @@ const RAIL_WIDTH: f32 = 208.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Library,
+    /// One game's page.
+    Game(u32),
     Store,
     Downloads,
     Settings,

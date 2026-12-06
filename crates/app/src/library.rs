@@ -362,6 +362,7 @@ fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> 
 
     let id = app.appid;
     mouse_area(line)
+        .on_press(Message::OpenGame(id))
         .on_enter(Message::Hover(id, state.spot, true))
         .on_exit(Message::Hover(id, state.spot, false))
         .into()
@@ -573,7 +574,7 @@ fn game_controls<'a>(
 
 /// A launch option in the "More…" list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Choice(LaunchOption);
+pub(crate) struct Choice(pub(crate) LaunchOption);
 
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
