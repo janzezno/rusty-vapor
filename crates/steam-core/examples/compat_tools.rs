@@ -1,5 +1,6 @@
-//! Lists the Proton builds rusty-vapor finds on this machine, the default first.
-//! `cargo run -p steam-core --example compat_tools`
+//! Lists the Proton builds rusty-vapor finds on this machine, the default first,
+//! and the Steam Linux Runtimes named on the command line.
+//! `cargo run -p steam-core --example compat_tools [SteamLinuxRuntime_sniper …]`
 
 use steam_core::compat;
 
@@ -20,4 +21,10 @@ fn main() {
         }
     }
     println!("official client: {:?}", compat::official_client_root());
+    for name in std::env::args().skip(1) {
+        match compat::find_runtime(&name) {
+            Some(runtime) => println!("{name}: {:?}", runtime.command("waitforexitandrun")),
+            None => println!("{name}: not installed"),
+        }
+    }
 }

@@ -69,6 +69,23 @@ pub fn parse(app: &Vdf) -> Vec<LaunchOption> {
     entries.into_iter().map(|(_, o)| o).collect()
 }
 
+/// The Steam Linux Runtime a native Linux build runs inside, from
+/// `config/app_mappings` (e.g. `SteamLinuxRuntime_sniper`). `None` if the
+/// game runs directly on the system.
+pub fn linux_runtime(app: &Vdf) -> Option<String> {
+    app.path(&["config", "app_mappings"])?
+        .entries()
+        .iter()
+        .map(|(_, mapping)| mapping)
+        .filter(|m| {
+            m.get("platform")
+                .and_then(Vdf::as_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case("linux"))
+        })
+        .find_map(|m| Some(m.get("tool")?.as_str()?.trim().to_owned()))
+        .filter(|tool| !tool.is_empty())
+}
+
 /// The options that start the `platform` build of an app, the default ones first.
 ///
 /// On Linux and macOS, `platform` is [`Platform::Windows`] when the Windows
@@ -234,6 +251,17 @@ mod tests {
             "1" { "executable" "game_beta.exe" "config" { "betakey" "experimental" } }
         "#);
         assert_eq!(exes(&parse(&a).iter().collect::<Vec<_>>()), ["game.exe"]);
+    }
+
+    #[test]
+    fn runtime_for_native_build() {
+        let text = r#""appinfo" { "config" { "app_mappings" {
+            "0" { "platform" "windows" "tool" "something" }
+            "1" { "platform" "linux" "tool" "SteamLinuxRuntime_sniper" "comment" "sniper SLR" }
+        } } }"#;
+        let a = parse_text(text).unwrap().1;
+        assert_eq!(linux_runtime(&a).as_deref(), Some("SteamLinuxRuntime_sniper"));
+        assert_eq!(linux_runtime(&app("")), None);
     }
 
     #[test]
