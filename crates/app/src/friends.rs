@@ -2,12 +2,12 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced::widget::{Id, button, column, container, pick_list, row, scrollable, space, text, text_input, tooltip};
+use iced::widget::{Id, button, column, container, row, scrollable, space, text, text_input, tooltip};
 use iced::{Center, Element, Fill};
 use steam_core::chat::{ChatMessage, History, Sending};
 use steam_core::friends::{ChatView, FriendRow, FriendsView, Presence, Status};
 
-use crate::ui::{avatar, caps, icon, icon_button, presence_color, status_color};
+use crate::ui::{avatar, caps, icon, icon_button, presence_color};
 use crate::{Message, icons, theme};
 
 const WIDTH: f32 = 290.0;
@@ -36,32 +36,7 @@ pub fn panel<'a>(
     {
         return frame(chat_view(chat, chat_input), CHAT_WIDTH);
     }
-    let (name, picture) = match &view.me {
-        Some((name, avatar)) => (name.as_str(), avatar.as_deref()),
-        None => ("", None),
-    };
-    let me = row![
-        avatar(picture, name, 42.0, Some(status_color(view.status)), false),
-        column![
-            text(name)
-                .size(theme::BODY_SIZE)
-                .font(theme::SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-            pick_list(Status::ALL, Some(view.status), Message::SetStatus)
-                .text_size(12)
-                .padding([3, 8])
-                .style(theme::select),
-        ]
-        .spacing(4),
-    ]
-    .spacing(12)
-    .align_y(Center);
-
-    let title = row![
-        text("Friends").size(theme::SECTION).font(theme::BOLD),
-        space().width(Fill),
-    ]
-    .align_y(Center);
+    let title = text("Friends").size(theme::SECTION).font(theme::BOLD);
 
     let body: Element<'a, Message> = if !view.online {
         quiet_note("Friends show while you're signed in to Steam.")
@@ -95,10 +70,11 @@ pub fn panel<'a>(
         if let Some(notice) = &view.notice {
             top = top.push(text(notice).size(12).style(theme::muted));
         }
+        // Each header takes the colour of its status dots.
         let groups = [
-            ("In game", Presence::InGame..=Presence::InGame),
-            ("Online", Presence::Online..=Presence::Busy),
-            ("Offline", Presence::Offline..=Presence::Offline),
+            ("In game", Presence::InGame..=Presence::InGame, theme::IN_GAME),
+            ("Online", Presence::Online..=Presence::Busy, theme::ONLINE),
+            ("Offline", Presence::Offline..=Presence::Offline, theme::MUTED),
         ];
         let mut list = column![].spacing(2);
         if !view.requests.is_empty() {
@@ -117,7 +93,7 @@ pub fn panel<'a>(
             }
         }
         if !view.sent.is_empty() {
-            list = list.push(group_title("Sent requests", view.sent.len()));
+            list = list.push(group_title("Sent requests", view.sent.len(), theme::MUTED));
             list = list.extend(view.sent.iter().map(|f| {
                 request_row(
                     f,
@@ -128,7 +104,7 @@ pub fn panel<'a>(
         if view.friends.is_empty() {
             list = list.push(quiet_note("No friends yet."));
         }
-        for (title, presences) in groups {
+        for (title, presences, color) in groups {
             let members: Vec<&FriendRow> = view
                 .friends
                 .iter()
@@ -137,7 +113,7 @@ pub fn panel<'a>(
             if members.is_empty() {
                 continue;
             }
-            list = list.push(group_title(title, members.len()));
+            list = list.push(group_title(title, members.len(), color));
             list = list.extend(members.into_iter().map(|f| friend_row(f, now)));
         }
         let list = scrollable(list.padding(iced::Padding::default().right(10)))
@@ -146,7 +122,7 @@ pub fn panel<'a>(
         column![top, list].spacing(10).into()
     };
 
-    frame(column![me, separator(), title, body].spacing(14).into(), WIDTH)
+    frame(column![title, body].spacing(14).into(), WIDTH)
 }
 
 /// The panel's box: the window colour, set off by a line on its left.
@@ -188,8 +164,8 @@ fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable
     style
 }
 
-fn group_title<'a>(title: &str, count: usize) -> Element<'a, Message> {
-    container(caps(&format!("{title} — {count}")))
+fn group_title<'a>(title: &str, count: usize, color: iced::Color) -> Element<'a, Message> {
+    container(caps(&format!("{title} — {count}")).style(theme::colored(color)))
         .padding(iced::Padding {
             top: 12.0,
             bottom: 4.0,
@@ -281,7 +257,7 @@ fn detail(friend: &FriendRow, now: u64) -> (String, iced::Color) {
     let color = presence_color(friend.presence);
     match friend.presence {
         Presence::InGame => (friend.playing.as_deref().unwrap_or("In a game").to_owned(), color),
-        Presence::Online => ("Online".into(), theme::MUTED),
+        Presence::Online => ("Online".into(), color),
         Presence::Away => ("Away".into(), color),
         Presence::Busy => ("Busy".into(), color),
         Presence::Offline => (

@@ -77,8 +77,11 @@ impl Layout {
 impl App {
     pub(crate) fn grid_layout(&self) -> Layout {
         let metrics = Metrics::new(self.viewport_width);
-        // The shelf is for browsing; a search or a filter has its own results.
-        let plain = self.filter.trim().is_empty() && self.show == crate::library::Show::All;
+        // The shelf is for browsing; a search or a filter has its own results,
+        // and with installed games sorted first the grid already opens on them.
+        let plain = self.filter.trim().is_empty()
+            && self.show == crate::library::Show::All
+            && self.sort != crate::library::Sort::InstalledFirst;
         let shelf = match (&self.library, plain) {
             (Some(apps), true) => self
                 .visible
@@ -229,7 +232,8 @@ fn tile<'a>(app: &'a OwnedApp, width: f32, height: f32) -> Element<'a, Message> 
     .into()
 }
 
-/// What to flag on a cover: an update, a Windows build, a running game.
+/// What to flag on a cover: a running game, an update, a kind that isn't a
+/// game. Which build is installed is told on the game page, not on every cover.
 fn badges<'a>(app: &OwnedApp, state: &RowState<'a>) -> Option<Element<'a, Message>> {
     let mut labels: Vec<(&'static str, Color)> = Vec::new();
     let mut add = |label, color| labels.push((label, color));
@@ -240,16 +244,10 @@ fn badges<'a>(app: &OwnedApp, state: &RowState<'a>) -> Option<Element<'a, Messag
         add("Didn't start", theme::DANGER);
     }
     if let Some(InstallState::Installed {
-        update_available,
-        windows_build,
+        update_available: true, ..
     }) = state.install
     {
-        if *update_available {
-            add("Update", theme::ACCENT_HOVER);
-        }
-        if *windows_build {
-            add("Windows", theme::ONLINE);
-        }
+        add("Update", theme::ACCENT_HOVER);
     }
     if app.kind != AppKind::Game {
         add(

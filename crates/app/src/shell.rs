@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use iced::widget::{button, column, container, progress_bar, row, space, text};
-use iced::{Center, Color, Element, Fill};
+use iced::widget::{button, column, container, pick_list, progress_bar, row, space, text};
+use iced::{Center, Element, Fill};
 use steam_core::friends::Status;
 use steam_core::installer::InstallState;
 
@@ -24,7 +24,8 @@ pub enum Page {
     Settings,
 }
 
-/// Who is signed in, for the account chip at the bottom of the rail.
+/// Who is signed in, for the account chip at the bottom of the rail, where
+/// the status is also set.
 pub struct Account<'a> {
     pub name: &'a str,
     pub avatar: Option<&'a Path>,
@@ -32,19 +33,8 @@ pub struct Account<'a> {
 }
 
 pub fn rail<'a>(current: Page, account: Account<'a>, downloads: usize) -> Element<'a, Message> {
-    let logo = row![
-        container(icon(icons::GAMEPAD, 18))
-            .center(34)
-            .style(|_| container::Style {
-                background: Some(theme::ACCENT.into()),
-                border: iced::border::rounded(9),
-                text_color: Some(Color::WHITE),
-                ..container::Style::default()
-            }),
-        text("rusty-vapor").size(17).font(theme::BOLD),
-    ]
-    .spacing(10)
-    .align_y(Center);
+    // Just the name: purple is kept for what is selected and what to do.
+    let logo = container(text("rusty-vapor").size(17).font(theme::BOLD)).padding([7, 12]);
 
     let entry = |code: char, label: &'a str, page: Page, badge: Option<usize>| {
         let mut line = row![icon(code, 18), text(label).size(theme::BODY_SIZE).font(theme::MEDIUM)]
@@ -72,32 +62,31 @@ pub fn rail<'a>(current: Page, account: Account<'a>, downloads: usize) -> Elemen
     ]
     .spacing(4);
 
-    let chip = button(
-        row![
-            avatar(
-                account.avatar,
-                account.name,
-                34.0,
-                Some(status_color(account.status)),
-                false
-            ),
-            column![
-                text(account.name)
-                    .size(14)
-                    .font(theme::SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-                text(account.status.to_string()).size(12).style(theme::muted),
-            ]
-            .spacing(1)
-            .width(Fill),
+    // The one place the player's own account shows: who, and how others see them.
+    let chip = row![
+        avatar(
+            account.avatar,
+            account.name,
+            34.0,
+            Some(status_color(account.status)),
+            false
+        ),
+        column![
+            text(account.name)
+                .size(14)
+                .font(theme::SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+            pick_list(Status::ALL, Some(account.status), Message::SetStatus)
+                .text_size(12)
+                .padding([2, 8])
+                .style(theme::select),
         ]
-        .spacing(10)
-        .align_y(Center),
-    )
+        .spacing(3)
+        .width(Fill),
+    ]
+    .spacing(10)
     .padding(6)
-    .width(Fill)
-    .style(theme::list_row)
-    .on_press(Message::Navigate(Page::Settings));
+    .align_y(Center);
 
     let bottom = row![chip, icon_button(icons::LOG_OUT, "Sign out", Some(Message::Logout))]
         .spacing(4)

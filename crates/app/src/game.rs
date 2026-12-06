@@ -198,7 +198,7 @@ impl App {
         let mut buttons = row![
             button(icon_label(icons::FOLDER_OPEN, "Browse local files", 13))
                 .padding([5, 12])
-                .style(theme::quiet),
+                .style(theme::quiet_on_card),
         ]
         .spacing(8);
         if installed
@@ -211,14 +211,14 @@ impl App {
                 buttons = buttons
                     .push(note("Uninstall this game?"))
                     .push(small(text("Uninstall").size(13), Message::Uninstall(id)).style(theme::danger))
-                    .push(small(text("Keep").size(13), Message::AskUninstall(None)).style(theme::quiet));
+                    .push(small(text("Keep").size(13), Message::AskUninstall(None)).style(theme::quiet_on_card));
             } else {
                 buttons = buttons.push(
                     small(
                         icon_label(icons::TRASH, "Uninstall", 13),
                         Message::AskUninstall(Some(id)),
                     )
-                    .style(theme::quiet),
+                    .style(theme::quiet_on_card),
                 );
             }
         }
@@ -333,7 +333,7 @@ fn main_action<'a>(
             windows_build,
         }) => match game {
             Some(GameState::Running) => big(label(icons::STOP, "Stop"), Message::Stop(id))
-                .style(theme::quiet)
+                .style(theme::quiet_on_card)
                 .into(),
             Some(GameState::Stopping) => note("Stopping…").into(),
             _ => {

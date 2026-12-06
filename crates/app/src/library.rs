@@ -523,7 +523,7 @@ fn game_controls<'a>(
         Platform::current()
     };
     if windows_build {
-        r = r.push(tag("Windows", theme::ONLINE));
+        r = r.push(tag("Windows", theme::PLATFORM));
         let tools = &state.info.compat_tools;
         if platform != Platform::current() && !tools.is_empty() {
             let selected = state.info.compat_choices.get(&id).or(tools.first()).cloned();

@@ -68,7 +68,7 @@ pub fn tag<'a>(label: &'a str, color: Color) -> Element<'a, Message> {
 
 /// The "Coming later" pill on placeholders.
 pub fn soon<'a>() -> Element<'a, Message> {
-    tag("Coming later", theme::ACCENT_HOVER)
+    tag("Coming later", theme::MUTED)
 }
 
 /// A block standing in for a feature that isn't built yet.

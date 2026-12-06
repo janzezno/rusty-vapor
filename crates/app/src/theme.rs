@@ -23,14 +23,23 @@ pub const RAISED_HOVER: Color = hex(0x312a47);
 pub const BORDER: Color = hex(0x352f4d);
 pub const TEXT: Color = hex(0xeceaf3);
 pub const MUTED: Color = hex(0x9c97b3);
-pub const FAINT: Color = hex(0x6b6683);
+/// Hints and disabled text; still 4.5:1 on every surface but `RAISED`.
+pub const FAINT: Color = hex(0x86819f);
 pub const ACCENT: Color = hex(0x8b5cf6);
 pub const ACCENT_HOVER: Color = hex(0xa78bfa);
 pub const ACCENT_PRESSED: Color = hex(0x6d28d9);
 const PLAY_FROM: Color = hex(0x7c3aed);
 const PLAY_TO: Color = hex(0xa855f7);
+// Purple is the brand and the call to action: the main buttons, what is
+// selected, and counts that want attention. The colours below each mean one
+// thing, everywhere they appear.
+
+/// Playing: friends in a game, a game that is running, a check that passed.
 pub const IN_GAME: Color = hex(0x86efac);
+/// Online friends and the player's own online status; nothing else.
 pub const ONLINE: Color = hex(0x7dd3fc);
+/// Facts about a build, such as "Windows": worth seeing, not a state.
+pub const PLATFORM: Color = hex(0xd4cfe6);
 pub const WARNING: Color = hex(0xfbbf24);
 pub const DANGER: Color = hex(0xf87171);
 
@@ -361,6 +370,15 @@ pub fn quiet(_theme: &Theme, status: button::Status) -> button::Style {
     let color = match status {
         button::Status::Hovered | button::Status::Pressed => RAISED_HOVER,
         _ => RAISED,
+    };
+    filled(color.into(), TEXT, status)
+}
+
+/// [`quiet`] on a card: a step lighter, so it doesn't vanish into the card.
+pub fn quiet_on_card(_theme: &Theme, status: button::Status) -> button::Style {
+    let color = match status {
+        button::Status::Hovered | button::Status::Pressed => hex(0x3d355a),
+        _ => RAISED_HOVER,
     };
     filled(color.into(), TEXT, status)
 }
