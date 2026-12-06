@@ -13,6 +13,8 @@ use steam_proto::{
     CMsgClientFriendsList, CMsgClientPersonaState, CMsgClientPlayerNicknameList, c_msg_client_persona_state,
 };
 
+use crate::chat::{ChatMessage, History};
+
 /// `EClientPersonaStateFlag` bits: which fields a persona state carries.
 mod flag {
     pub const STATUS: u32 = 1;
@@ -348,6 +350,14 @@ impl Friends {
         Some(persona.name.as_str()).filter(|n| !n.is_empty())
     }
 
+    /// What the player calls `steamid`: their nickname for them, or their name.
+    pub fn display_name(&self, steamid: u64) -> Option<&str> {
+        self.nicknames
+            .get(&steamid)
+            .map(String::as_str)
+            .or_else(|| self.name(steamid))
+    }
+
     /// The people with `relationship` as the UI shows them: in game first,
     /// then online, away and offline, each by name.
     pub fn rows(
@@ -383,6 +393,7 @@ impl Friends {
                     }),
                     avatar: persona.avatar.and_then(&avatar),
                     last_seen: (persona.last_logoff != 0).then_some(persona.last_logoff),
+                    unread: 0,
                 }
             })
             .collect();
@@ -434,6 +445,8 @@ pub struct FriendRow {
     pub avatar: Option<PathBuf>,
     /// Unix time they were last online.
     pub last_seen: Option<u32>,
+    /// Chat messages from them the player hasn't read.
+    pub unread: u32,
 }
 
 /// Everything the friends panel shows.
@@ -451,6 +464,18 @@ pub struct FriendsView {
     pub sent: Vec<FriendRow>,
     /// How the last "add friend" went.
     pub notice: Option<String>,
+    /// The chat the player has open, if any.
+    pub chat: Option<ChatView>,
+}
+
+/// An open chat, as the UI shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatView {
+    pub friend: FriendRow,
+    /// Oldest first.
+    pub messages: Vec<ChatMessage>,
+    pub typing: bool,
+    pub history: History,
 }
 
 /// Someone to add, as the player typed them.

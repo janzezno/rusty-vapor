@@ -194,6 +194,15 @@ impl Connection {
         reply.decode_body()
     }
 
+    /// Sends a unified service notification, e.g. `"FriendMessages.AckMessage#1"`:
+    /// a method Steam doesn't answer.
+    pub fn notify_service(&self, method: &str, body: &impl prost::Message) -> Result<()> {
+        let mut header = self.inner.base_header();
+        header.target_job_name = Some(method.to_owned());
+        self.inner
+            .send_packet(Packet::new(EMsg::ServiceMethodCallFromClient, header, body))
+    }
+
     /// Logs on with `body`, carrying `steamid` in the header
     /// ([`SteamId::ANONYMOUS`] or [`SteamId::INDIVIDUAL_UNKNOWN`]).
     ///

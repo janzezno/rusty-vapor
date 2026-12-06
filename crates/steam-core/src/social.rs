@@ -1,21 +1,28 @@
 //! Friends while signed in. Keeps the friends list current from Steam's
 //! messages, fetches avatars and the names of games friends play, sets the
-//! player's status, and sends and answers friend requests.
+//! player's status, sends and answers friend requests, and chats.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use steam_net::cm::HttpClient;
 use steam_net::eresult;
 use steam_net::{Connection, Packet};
 use steam_proto::{
+    CFriendMessagesAckMessageNotification, CFriendMessagesGetRecentMessagesRequest,
+    CFriendMessagesGetRecentMessagesResponse, CFriendMessagesIncomingMessageNotification,
+    CFriendMessagesSendMessageRequest, CFriendMessagesSendMessageResponse,
+    CFriendsMessagesGetActiveMessageSessionsRequest, CFriendsMessagesGetActiveMessageSessionsResponse,
     CMsgClientAddFriend, CMsgClientAddFriendResponse, CMsgClientChangeStatus, CMsgClientFriendsList,
     CMsgClientPersonaState, CMsgClientPlayerNicknameList, CMsgClientRemoveFriend, CMsgClientRequestFriendData, EMsg,
+    c_friend_messages_get_recent_messages_response::FriendMessage,
 };
 use tokio::sync::mpsc;
 
 use crate::avatars::Avatars;
-use crate::friends::{AddTarget, Friends, FriendsView, REQUESTED_FLAGS, Relationship, Status, parse_add};
+use crate::chat::{self, Chats, Incoming};
+use crate::friends::{AddTarget, ChatView, Friends, FriendsView, REQUESTED_FLAGS, Relationship, Status, parse_add};
 use crate::library::{self, OwnedApp};
 use crate::vdf::Vdf;
 
@@ -34,6 +41,14 @@ pub struct Social {
     adding: Option<u64>,
     /// How the last "add friend" went.
     notice: Option<String>,
+    /// Conversations of this session.
+    chats: Chats,
+    /// The chat open in the UI. Kept through reconnects.
+    open_chat: Option<u64>,
+    /// The window has focus: messages in the open chat are read as they come.
+    focused: bool,
+    #[cfg(target_os = "linux")]
+    notifier: crate::notify::Notifier,
     /// The UI hasn't seen the latest view.
     dirty: bool,
 }
@@ -51,6 +66,11 @@ impl Social {
             fetched_rx,
             adding: None,
             notice: None,
+            chats: Chats::default(),
+            open_chat: None,
+            focused: true,
+            #[cfg(target_os = "linux")]
+            notifier: crate::notify::Notifier::spawn(),
             dirty: true,
         }
     }
@@ -59,8 +79,13 @@ impl Social {
     /// that never sends a status stays offline to friends.
     pub fn start(&mut self, conn: &Connection) {
         self.friends = Some(Friends::new(conn.steamid().0));
+        self.chats = Chats::new(conn.steamid().0);
         if self.status != Status::Offline {
             self.send_status(conn);
+            self.fetch_unread(conn);
+            if let Some(friend) = self.open_chat {
+                self.fetch_history(friend, conn);
+            }
         }
         self.dirty = true;
     }
@@ -68,6 +93,7 @@ impl Social {
     /// Called when the connection ends. What friends do is unknown until the next logon.
     pub fn stop(&mut self) {
         self.friends = None;
+        self.chats = Chats::default();
         self.adding = None;
         self.notice = None;
         self.dirty = true;
@@ -86,6 +112,9 @@ impl Social {
             was != Status::Offline
         } else {
             self.send_status(conn);
+            if was == Status::Offline && self.friends.is_some() {
+                self.fetch_unread(conn);
+            }
             false
         }
     }
@@ -103,6 +132,12 @@ impl Social {
 
     /// Handles a friends message. Returns false for other messages.
     pub fn on_packet(&mut self, packet: &Packet, conn: &Connection, library: &[OwnedApp]) -> bool {
+        if self.friends.is_none() {
+            return false;
+        }
+        if matches!(packet.emsg, EMsg::ServiceMethod | EMsg::ServiceMethodSendToClient) {
+            return self.on_service(packet, conn);
+        }
         let Some(friends) = &mut self.friends else {
             return false;
         };
@@ -164,6 +199,227 @@ impl Social {
         true
     }
 
+    /// Handles a service notification Steam pushed. Returns false for ones
+    /// that aren't about chats.
+    fn on_service(&mut self, packet: &Packet, conn: &Connection) -> bool {
+        match packet.header.target_job_name() {
+            "FriendMessagesClient.IncomingMessage#1" => {
+                let note = match packet.decode_body::<CFriendMessagesIncomingMessageNotification>() {
+                    Ok(note) => note,
+                    Err(err) => {
+                        tracing::warn!(%err, "bad chat message");
+                        return true;
+                    }
+                };
+                let friend = note.steamid_friend();
+                match self.chats.incoming(&note, Instant::now()) {
+                    Incoming::Message(text) => {
+                        if self.focused && self.open_chat == Some(friend) {
+                            self.read(friend, conn);
+                        } else if !self.focused {
+                            self.notify(friend, &text);
+                        }
+                    }
+                    Incoming::Echo => self.close_notification(friend),
+                    Incoming::Typing => {}
+                    Incoming::Ignored => return true,
+                }
+                self.dirty = true;
+                true
+            }
+            "FriendMessagesClient.NotifyAckMessageEcho#1" => {
+                match packet.decode_body::<CFriendMessagesAckMessageNotification>() {
+                    Ok(ack) => {
+                        let friend = ack.steamid_partner();
+                        if self.chats.read_elsewhere(friend) {
+                            self.close_notification(friend);
+                            self.dirty = true;
+                        }
+                    }
+                    Err(err) => tracing::warn!(%err, "bad chat read notice"),
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Opens the chat with `friend` (`None`: back to the list). Opening a
+    /// chat loads what Steam keeps of it and reads it.
+    pub fn open_chat(&mut self, friend: Option<u64>, conn: Option<&Connection>) {
+        self.open_chat = friend;
+        self.dirty = true;
+        if let (Some(friend), Some(conn), Some(_)) = (friend, conn, &self.friends) {
+            self.fetch_history(friend, conn);
+            if self.focused {
+                self.read(friend, conn);
+            }
+        }
+    }
+
+    /// The window gained or lost focus. Coming back reads the open chat.
+    pub fn set_focused(&mut self, focused: bool, conn: Option<&Connection>) {
+        self.focused = focused;
+        if let (true, Some(friend), Some(conn)) = (focused, self.open_chat, conn) {
+            self.read(friend, conn);
+        }
+    }
+
+    /// Sends a chat message to `friend`.
+    pub fn send_message(&mut self, friend: u64, text: &str, conn: Option<&Connection>) {
+        let text = text.trim();
+        let Some(conn) = conn.filter(|_| self.friends.is_some() && !text.is_empty()) else {
+            return;
+        };
+        let id = self.chats.send(friend, text, unix_now());
+        self.read(friend, conn);
+        self.dirty = true;
+        let request = CFriendMessagesSendMessageRequest {
+            steamid: Some(friend),
+            chat_entry_type: Some(chat::entry::TEXT),
+            message: Some(text.to_owned()),
+            contains_bbcode: Some(true),
+            // The player's other clients show it too.
+            echo_to_sender: Some(true),
+            ..Default::default()
+        };
+        let (conn, done) = (conn.clone(), self.fetched_tx.clone());
+        tokio::spawn(async move {
+            let reply = conn
+                .call_service::<CFriendMessagesSendMessageResponse>("FriendMessages.SendMessage#1", &request)
+                .await;
+            let confirmed = match reply {
+                Ok(reply) => Some((
+                    reply.server_timestamp(),
+                    reply.ordinal(),
+                    reply.modified_message().to_owned(),
+                )),
+                Err(err) => {
+                    tracing::warn!(%err, "could not send a chat message");
+                    None
+                }
+            };
+            let _ = done.send(Fetched::Sent { friend, id, confirmed });
+        });
+    }
+
+    /// Tells `friend` the player is typing, at most every few seconds.
+    pub fn typing(&mut self, friend: u64, conn: Option<&Connection>) {
+        let Some(conn) = conn.filter(|_| self.friends.is_some()) else {
+            return;
+        };
+        if !self.chats.should_send_typing(friend, Instant::now()) {
+            return;
+        }
+        let request = CFriendMessagesSendMessageRequest {
+            steamid: Some(friend),
+            chat_entry_type: Some(chat::entry::TYPING),
+            ..Default::default()
+        };
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            let reply = conn
+                .call_service::<CFriendMessagesSendMessageResponse>("FriendMessages.SendMessage#1", &request)
+                .await;
+            if let Err(err) = reply {
+                tracing::debug!(%err, "could not send typing");
+            }
+        });
+    }
+
+    /// Marks the chat with `friend` read, here and on Steam.
+    fn read(&mut self, friend: u64, conn: &Connection) {
+        self.close_notification(friend);
+        let Some(time) = self.chats.read(friend) else { return };
+        self.dirty = true;
+        let ack = CFriendMessagesAckMessageNotification {
+            steamid_partner: Some(friend),
+            timestamp: Some(if time == 0 { unix_now() } else { time }),
+        };
+        if let Err(err) = conn.notify_service("FriendMessages.AckMessage#1", &ack) {
+            tracing::warn!(%err, "could not mark a chat read");
+        }
+    }
+
+    fn fetch_history(&mut self, friend: u64, conn: &Connection) {
+        if !self.chats.ask_history(friend) {
+            return;
+        }
+        let request = CFriendMessagesGetRecentMessagesRequest {
+            steamid1: Some(conn.steamid().0),
+            steamid2: Some(friend),
+            count: Some(HISTORY_COUNT),
+            most_recent_conversation: Some(false),
+            bbcode_format: Some(true),
+            ..Default::default()
+        };
+        let (conn, done) = (conn.clone(), self.fetched_tx.clone());
+        tokio::spawn(async move {
+            let reply = conn
+                .call_service::<CFriendMessagesGetRecentMessagesResponse>(
+                    "FriendMessages.GetRecentMessages#1",
+                    &request,
+                )
+                .await;
+            let messages = reply
+                .map(|r| r.messages)
+                .inspect_err(|err| tracing::warn!(%err, "could not load a chat's history"))
+                .ok();
+            let _ = done.send(Fetched::History(friend, messages));
+        });
+    }
+
+    /// Asks Steam which chats have unread messages.
+    fn fetch_unread(&self, conn: &Connection) {
+        let request = CFriendsMessagesGetActiveMessageSessionsRequest {
+            only_sessions_with_messages: Some(true),
+            ..Default::default()
+        };
+        let (conn, done) = (conn.clone(), self.fetched_tx.clone());
+        tokio::spawn(async move {
+            let reply = conn
+                .call_service::<CFriendsMessagesGetActiveMessageSessionsResponse>(
+                    "FriendMessages.GetActiveMessageSessions#1",
+                    &request,
+                )
+                .await;
+            match reply {
+                Ok(reply) => {
+                    let sessions = reply
+                        .message_sessions
+                        .iter()
+                        .map(|s| (s.accountid_friend(), s.unread_message_count(), s.last_message()))
+                        .collect();
+                    let _ = done.send(Fetched::Unread(sessions));
+                }
+                Err(err) => tracing::info!(%err, "could not ask for unread chats"),
+            }
+        });
+    }
+
+    /// Shows a message as a desktop notification, one per friend.
+    fn notify(&self, friend: u64, text: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            let name = self
+                .friends
+                .as_ref()
+                .and_then(|f| f.display_name(friend))
+                .unwrap_or("A friend");
+            let body: String = text.chars().take(NOTIFICATION_CHARS).collect();
+            self.notifier.show(friend, name, &body);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (friend, text);
+    }
+
+    fn close_notification(&self, friend: u64) {
+        #[cfg(target_os = "linux")]
+        self.notifier.close(friend);
+        #[cfg(not(target_os = "linux"))]
+        let _ = friend;
+    }
+
     /// Starts fetching avatars and game names that aren't known yet.
     fn fetch_missing(&mut self, conn: &Connection, library: &[OwnedApp]) {
         let Some(friends) = &self.friends else { return };
@@ -201,8 +457,13 @@ impl Social {
         });
     }
 
-    /// Waits for an avatar, game names or a looked-up profile to arrive.
+    /// Waits for something fetched in the background to arrive (an avatar,
+    /// game names, a looked-up profile, chat history), or for a friend's
+    /// "typing…" to run out.
     pub async fn fetched(&mut self, conn: &Connection) {
+        let typing_end = self.chats.next_typing_end(Instant::now());
+        // Never used when `typing_end` is `None`.
+        let typing_end = typing_end.unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
         tokio::select! {
             () = self.avatars.downloaded() => {}
             Some(fetched) = self.fetched_rx.recv() => match fetched {
@@ -213,7 +474,17 @@ impl Social {
                 }
                 Fetched::Profile(Ok(id)) => self.request(id, conn),
                 Fetched::Profile(Err(message)) => self.notice = Some(message),
+                Fetched::History(friend, messages) => self.chats.history(friend, messages.as_deref()),
+                Fetched::Unread(sessions) => {
+                    self.chats.unread_from_steam(sessions);
+                    // Steam may count the open chat as unread.
+                    if let (true, Some(friend)) = (self.focused, self.open_chat) {
+                        self.read(friend, conn);
+                    }
+                }
+                Fetched::Sent { friend, id, confirmed } => self.chats.sent(friend, id, confirmed),
             },
+            () = tokio::time::sleep_until(typing_end.into()), if self.chats.next_typing_end(Instant::now()).is_some() => {}
         }
         self.dirty = true;
     }
@@ -313,19 +584,47 @@ impl Social {
             if self.status == Status::Offline {
                 Vec::new()
             } else {
-                friends.rows(relationship, game_name, avatar)
+                let mut rows = friends.rows(relationship, game_name, avatar);
+                for row in &mut rows {
+                    row.unread = self.chats.unread(row.steamid);
+                }
+                rows
             }
         };
+        let friend_rows = rows(Relationship::Friend);
+        let now = Instant::now();
+        let chat = self.open_chat.and_then(|id| {
+            let friend = friend_rows.iter().find(|f| f.steamid == id)?.clone();
+            Some(ChatView {
+                friend,
+                messages: self.chats.messages(id).cloned().collect(),
+                typing: self.chats.is_typing(id, now),
+                history: self.chats.history_state(id),
+            })
+        });
         Arc::new(FriendsView {
             online: true,
             status: self.status,
             me: friends.me(avatar),
-            friends: rows(Relationship::Friend),
+            friends: friend_rows,
             requests: rows(Relationship::RequestReceived),
             sent: rows(Relationship::RequestSent),
             notice: self.notice.clone(),
+            chat,
         })
     }
+}
+
+/// How many messages of a chat's history are asked for when it opens.
+const HISTORY_COUNT: u32 = 50;
+/// The longest message text a notification shows.
+#[cfg(target_os = "linux")]
+const NOTIFICATION_CHARS: usize = 300;
+
+fn unix_now() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as u32)
 }
 
 /// What a background task found.
@@ -333,6 +632,17 @@ enum Fetched {
     GameNames(Vec<(u32, String)>),
     /// The SteamID behind a custom profile URL, or why there is none.
     Profile(Result<u64, String>),
+    /// A chat's history; `None` if Steam didn't give it.
+    History(u64, Option<Vec<FriendMessage>>),
+    /// Chats with unread messages: (account id, unread, time of the last message).
+    Unread(Vec<(u32, u32, u32)>),
+    /// Steam's answer to a sent message: its time, ordinal and text, or
+    /// `None` if it wasn't sent.
+    Sent {
+        friend: u64,
+        id: u64,
+        confirmed: Option<(u32, u32, String)>,
+    },
 }
 
 /// `ClientAddFriend` both sends a request and accepts one.

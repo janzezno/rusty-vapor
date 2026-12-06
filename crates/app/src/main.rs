@@ -68,6 +68,11 @@ enum Message {
     AddFriend,
     AcceptFriend(u64),
     DeclineFriend(u64),
+    /// Show a friend's chat, or the list (`None`).
+    OpenChat(Option<u64>),
+    ChatInput(String),
+    SendChat,
+    WindowFocused(bool),
 }
 
 enum Screen {
@@ -114,6 +119,8 @@ struct App {
     show_friends: bool,
     /// What is typed in the friends panel's "add friend" field.
     add_friend: String,
+    /// What is typed in the open chat.
+    chat_input: String,
 }
 
 impl App {
@@ -139,6 +146,7 @@ impl App {
             friends: Arc::default(),
             show_friends: true,
             add_friend: String::new(),
+            chat_input: String::new(),
         }
     }
 
@@ -218,6 +226,33 @@ impl App {
             }
             Message::AcceptFriend(id) => self.send(Command::AcceptFriend(id)),
             Message::DeclineFriend(id) => self.send(Command::DeclineFriend(id)),
+            Message::OpenChat(friend) => {
+                self.chat_input.clear();
+                self.send(Command::OpenChat(friend));
+                if friend.is_some() {
+                    return operation::focus(friends::chat_input_id());
+                }
+            }
+            Message::ChatInput(input) => {
+                if let Some(chat) = &self.friends.chat
+                    && !input.trim().is_empty()
+                {
+                    self.send(Command::Typing(chat.friend.steamid));
+                }
+                self.chat_input = input;
+            }
+            Message::SendChat => {
+                if let Some(chat) = &self.friends.chat
+                    && !self.chat_input.trim().is_empty()
+                {
+                    let text = std::mem::take(&mut self.chat_input);
+                    self.send(Command::SendMessage {
+                        to: chat.friend.steamid,
+                        text,
+                    });
+                }
+            }
+            Message::WindowFocused(focused) => self.send(Command::WindowFocused(focused)),
         }
         Task::none()
     }
@@ -304,7 +339,7 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::run(client_worker)
+        Subscription::batch([Subscription::run(client_worker), iced::event::listen_with(focus_event)])
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -403,11 +438,17 @@ impl App {
 
     fn library_view(&self) -> Element<'_, Message> {
         let apps = self.library.as_deref().map(Vec::as_slice).unwrap_or_default();
+        let unread: u32 = self.friends.friends.iter().map(|f| f.unread).sum();
+        let friends_label = if unread > 0 {
+            format!("Friends ({unread})")
+        } else {
+            "Friends".to_owned()
+        };
         let header = row![
             text("Library").size(26),
             space().width(Fill),
             text(self.signed_in_as.as_deref().unwrap_or_default()).size(14),
-            button("Friends")
+            button(text(friends_label))
                 .style(if self.show_friends {
                     button::primary
                 } else {
@@ -445,7 +486,11 @@ impl App {
 
         let library = column![header, tools, list].spacing(14).padding(20);
         if self.show_friends {
-            row![library, friends::panel(&self.friends, &self.add_friend)].into()
+            row![
+                library,
+                friends::panel(&self.friends, &self.add_friend, &self.chat_input)
+            ]
+            .into()
         } else {
             library.into()
         }
@@ -706,6 +751,15 @@ fn card<'a>(content: iced::widget::Column<'a, Message>) -> Element<'a, Message> 
             .style(container::rounded_box),
     )
     .into()
+}
+
+/// Whether the window gained or lost focus, for chat notifications.
+fn focus_event(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused(true)),
+        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowFocused(false)),
+        _ => None,
+    }
 }
 
 /// Runs the `steam-core` client and forwards its updates as messages.

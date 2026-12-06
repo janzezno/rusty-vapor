@@ -1,17 +1,38 @@
-//! The friends panel beside the library.
+//! The friends panel beside the library, and the chat that opens in it.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced::widget::{button, column, container, image, pick_list, row, scrollable, text, text_input, tooltip};
-use iced::{Element, Fill};
-use steam_core::friends::{FriendRow, FriendsView, Presence, Status};
+use iced::widget::{Id, button, column, container, image, pick_list, row, scrollable, text, text_input, tooltip};
+use iced::{Element, Fill, border};
+use steam_core::chat::{ChatMessage, History, Sending};
+use steam_core::friends::{ChatView, FriendRow, FriendsView, Presence, Status};
 
 use crate::Message;
 
 const WIDTH: f32 = 260.0;
+/// Wider while a chat is open, so messages have room.
+const CHAT_WIDTH: f32 = 340.0;
 const AVATAR: f32 = 32.0;
+const BUBBLE_WIDTH: f32 = 250.0;
 
-pub fn panel<'a>(view: &'a FriendsView, add_input: &'a str) -> Element<'a, Message> {
+/// The chat's message field, to focus when a chat opens.
+pub fn chat_input_id() -> Id {
+    Id::new("chat-input")
+}
+
+pub fn panel<'a>(view: &'a FriendsView, add_input: &'a str, chat_input: &'a str) -> Element<'a, Message> {
+    if let Some(chat) = view
+        .chat
+        .as_ref()
+        .filter(|_| view.online && view.status != Status::Offline)
+    {
+        return container(chat_view(chat, chat_input))
+            .width(CHAT_WIDTH)
+            .height(Fill)
+            .padding(16)
+            .style(container::bordered_box)
+            .into();
+    }
     let (name, avatar) = match &view.me {
         Some((name, avatar)) => (name.as_str(), avatar.as_deref()),
         None => ("", None),
@@ -144,8 +165,9 @@ fn request_row<'a>(friend: &'a FriendRow, actions: impl Into<Element<'a, Message
     .into()
 }
 
-fn friend_row(friend: &FriendRow, now: u64) -> Element<'_, Message> {
-    let (detail, style): (String, fn(&iced::Theme) -> text::Style) = match friend.presence {
+/// What a friend is doing, in words, and its colour.
+fn detail(friend: &FriendRow, now: u64) -> (String, fn(&iced::Theme) -> text::Style) {
+    match friend.presence {
         Presence::InGame => (
             format!("Playing {}", friend.playing.as_deref().unwrap_or("a game")),
             text::success,
@@ -160,7 +182,12 @@ fn friend_row(friend: &FriendRow, now: u64) -> Element<'_, Message> {
                 .unwrap_or_else(|| "Offline".into()),
             text::secondary,
         ),
-    };
+    }
+}
+
+/// A friend in the list. Clicking opens the chat.
+fn friend_row(friend: &FriendRow, now: u64) -> Element<'_, Message> {
+    let (detail, style) = detail(friend, now);
     let name = text(&friend.name).size(14).wrapping(text::Wrapping::None);
     let name: Element<'_, Message> = match &friend.persona_name {
         Some(real) => tooltip(
@@ -171,13 +198,135 @@ fn friend_row(friend: &FriendRow, now: u64) -> Element<'_, Message> {
         .into(),
         None => name.into(),
     };
-    row![
+    let mut line = row![
         avatar_image(friend.avatar.as_deref(), &friend.name),
-        column![name, text(detail).size(12).style(style).wrapping(text::Wrapping::None)],
+        column![name, text(detail).size(12).style(style).wrapping(text::Wrapping::None)].width(Fill),
     ]
     .spacing(10)
-    .align_y(iced::Center)
-    .into()
+    .align_y(iced::Center);
+    if friend.unread > 0 {
+        line = line.push(unread_badge(friend.unread));
+    }
+    button(line)
+        .padding([2, 4])
+        .width(Fill)
+        .style(row_style)
+        .on_press(Message::OpenChat(Some(friend.steamid)))
+        .into()
+}
+
+/// The number of unread messages, in a small pill.
+fn unread_badge<'a>(count: u32) -> Element<'a, Message> {
+    container(text(count).size(11))
+        .padding([1, 6])
+        .style(|theme: &iced::Theme| container::Style {
+            border: border::rounded(8),
+            ..container::primary(theme)
+        })
+        .into()
+}
+
+/// A list row that shows it can be clicked.
+fn row_style(theme: &iced::Theme, status: button::Status) -> button::Style {
+    let palette = theme.extended_palette();
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => Some(palette.background.weak.color.into()),
+        _ => None,
+    };
+    button::Style {
+        background,
+        text_color: palette.background.base.text,
+        border: border::rounded(4),
+        ..button::Style::default()
+    }
+}
+
+/// An open chat: who, the conversation, and a field to write in.
+fn chat_view<'a>(chat: &'a ChatView, input: &'a str) -> Element<'a, Message> {
+    let friend = &chat.friend;
+    let (detail, style) = detail(friend, now());
+    let header = row![
+        button(text("←").size(16))
+            .padding([2, 8])
+            .style(button::text)
+            .on_press(Message::OpenChat(None)),
+        avatar_image(friend.avatar.as_deref(), &friend.name),
+        column![
+            text(&friend.name).size(15).wrapping(text::Wrapping::None),
+            text(detail).size(12).style(style).wrapping(text::Wrapping::None),
+        ],
+    ]
+    .spacing(8)
+    .align_y(iced::Center);
+
+    let note = |words: &'a str| text(words).size(12).style(text::secondary);
+    let mut log = column![].spacing(6).width(Fill);
+    match chat.history {
+        History::Loading => log = log.push(note("Loading earlier messages…")),
+        History::Failed => log = log.push(note("Couldn't load earlier messages.")),
+        History::NotAsked | History::Loaded => {}
+    }
+    if chat.messages.is_empty() && chat.history == History::Loaded {
+        log = log.push(note("No messages yet."));
+    }
+    log = log.extend(chat.messages.iter().map(bubble));
+    let log = scrollable(log.padding(iced::Padding::default().right(12)))
+        .anchor_bottom()
+        .height(Fill);
+
+    // The line stays, empty, so the field doesn't jump when it shows.
+    let typing = text(if chat.typing {
+        format!("{} is typing…", friend.name)
+    } else {
+        String::new()
+    })
+    .size(12)
+    .style(text::secondary);
+
+    let can_send = !input.trim().is_empty();
+    let compose = row![
+        text_input("Message", input)
+            .id(chat_input_id())
+            .on_input(Message::ChatInput)
+            .on_submit(Message::SendChat)
+            .size(14)
+            .padding(8),
+        button(text("Send").size(13))
+            .padding([8, 12])
+            .on_press_maybe(can_send.then_some(Message::SendChat)),
+    ]
+    .spacing(6);
+
+    column![header, log, typing, compose].spacing(8).into()
+}
+
+/// One message: the player's on the right, the friend's on the left.
+fn bubble(message: &ChatMessage) -> Element<'_, Message> {
+    // Links and other long words break where they must, so they stay in the bubble.
+    let words = text(&message.text).size(14).wrapping(text::Wrapping::WordOrGlyph);
+    let mut body = column![words].spacing(2);
+    match message.state {
+        Sending::Done => {}
+        Sending::Pending(_) => body = body.push(text("Sending…").size(11).style(text::secondary)),
+        Sending::Failed => body = body.push(text("Not sent").size(11).style(text::danger)),
+    }
+    let from_me = message.from_me;
+    let bubble = container(body)
+        .padding([6, 10])
+        .max_width(BUBBLE_WIDTH)
+        .style(move |theme: &iced::Theme| {
+            let base = if from_me {
+                container::primary(theme)
+            } else {
+                container::rounded_box(theme)
+            };
+            container::Style {
+                border: border::rounded(10),
+                ..base
+            }
+        });
+    let side = if from_me { iced::Right } else { iced::Left };
+    container(bubble).width(Fill).align_x(side).into()
 }
 
 /// The avatar, or the first letter of the name until it is downloaded.

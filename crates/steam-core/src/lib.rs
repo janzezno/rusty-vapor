@@ -5,6 +5,7 @@
 
 pub mod avatars;
 pub mod cache;
+pub mod chat;
 pub mod client;
 pub mod compat;
 pub mod depots;

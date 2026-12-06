@@ -63,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Friend requests: requests you got show at the top of the friends panel with
   Accept and Ignore, and those you sent with Cancel. "Add friend" takes a
   friend code, a SteamID or a steamcommunity.com profile link.
+- Chat with friends: clicking a friend opens the chat in the panel, with the
+  recent messages Steam keeps. Messages show as plain text (links keep their
+  address, emoticons and stickers show as `:name:`). Unread messages are
+  counted on each friend and on the Friends button, and reading a chat here
+  marks it read on Steam's other clients too. A friend's typing shows for a
+  few seconds. On Linux, a message that arrives while the window isn't focused
+  shows as a desktop notification, one per friend.
 
 ### Changed
 

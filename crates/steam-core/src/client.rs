@@ -12,7 +12,7 @@
 //! Games are started and stopped by `Games`, online or not. They keep running
 //! through sign-outs and reconnects; while online, Steam is told which are running.
 //!
-//! Friends are known only while online, kept by `Social`.
+//! Friends and chats are known only while online, kept by `Social`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,6 +69,17 @@ pub enum Command {
     AcceptFriend(u64),
     /// Ignore a friend request, or take back one the player sent.
     DeclineFriend(u64),
+    /// Show the chat with a friend (`None`: the friends list). Reads it.
+    OpenChat(Option<u64>),
+    /// Send a chat message.
+    SendMessage {
+        to: u64,
+        text: String,
+    },
+    /// The player is typing to a friend. Sent on, at most every few seconds.
+    Typing(u64),
+    /// The window gained or lost focus. Messages notify only while it hasn't.
+    WindowFocused(bool),
 }
 
 /// What the client tells the UI.
@@ -316,6 +327,10 @@ impl Client {
             let result = match command {
                 Command::LoginWithPassword { account, password } => self.password_login(&account, &password).await,
                 Command::LoginWithQr => self.qr_login().await,
+                Command::WindowFocused(focused) => {
+                    self.social.set_focused(focused, None);
+                    continue;
+                }
                 _ => continue,
             };
             match result {
@@ -413,6 +428,7 @@ impl Client {
                             self.tell(update);
                         }
                     }
+                    Some(Command::WindowFocused(focused)) => self.social.set_focused(focused, None),
                     Some(_) => {}
                 },
             }
@@ -677,6 +693,24 @@ impl Client {
             }
             Command::DeclineFriend(id) => {
                 self.social.decline(id, conn);
+                Changed::default()
+            }
+            Command::OpenChat(friend) => {
+                self.social.open_chat(friend, conn);
+                self.tell_friends();
+                Changed::default()
+            }
+            Command::SendMessage { to, text } => {
+                self.social.send_message(to, &text, conn);
+                self.tell_friends();
+                Changed::default()
+            }
+            Command::Typing(friend) => {
+                self.social.typing(friend, conn);
+                Changed::default()
+            }
+            Command::WindowFocused(focused) => {
+                self.social.set_focused(focused, conn);
                 Changed::default()
             }
             Command::SetStatus(status) => {
