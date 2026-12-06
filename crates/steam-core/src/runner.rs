@@ -454,7 +454,7 @@ mod tests {
             &dirs(tmp.path()),
         )
         .unwrap();
-        assert_eq!(p.program, install.join("bin/game.sh").into_os_string());
+        assert_eq!(p.program, install.join("bin").join("game.sh").into_os_string());
         assert_eq!(p.args, ["-fullscreen"]);
         assert_eq!(p.cwd, install.join("bin"));
         assert_eq!(p.env, [("SteamAppId", "10".into()), ("SteamGameId", "10".into())]);
@@ -523,7 +523,7 @@ mod tests {
             "--".into(),
             tool.dir.join("proton").into_os_string(),
             "waitforexitandrun".into(),
-            install.join("bin/Game.exe").into_os_string(),
+            install.join("bin").join("Game.exe").into_os_string(),
             "-dx11".into(),
         ];
         assert_eq!(p.args, args);

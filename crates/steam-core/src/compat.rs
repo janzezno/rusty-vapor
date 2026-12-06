@@ -450,8 +450,8 @@ mod tests {
             &steam.join("steamapps/libraryfolders.vdf"),
             &format!(
                 r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{}" }} }}"#,
-                steam.display(),
-                other.display()
+                vdf_path(&steam),
+                vdf_path(&other)
             ),
         );
         app(&steam, 1628350, "SteamLinuxRuntime_sniper", RUNTIME_MANIFEST, false, "");
@@ -496,6 +496,11 @@ mod tests {
         // Not a tool: no manifest.
         std::fs::create_dir_all(steam.join("compatibilitytools.d/junk")).unwrap();
         (steam, other)
+    }
+
+    /// A path as a VDF string: backslashes (Windows) are escaped.
+    fn vdf_path(path: &Path) -> String {
+        path.display().to_string().replace('\\', "\\\\")
     }
 
     fn names(tools: &[CompatTool]) -> Vec<&str> {
