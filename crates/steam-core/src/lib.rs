@@ -21,6 +21,7 @@ pub mod launch;
 pub mod library;
 #[cfg(target_os = "linux")]
 mod notify;
+pub mod played;
 pub mod runner;
 pub mod social;
 pub mod stats;

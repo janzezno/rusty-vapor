@@ -203,6 +203,22 @@ pub fn seeded_color(seed: u64) -> Color {
     hsl(hue, 0.45, 0.38)
 }
 
+/// How long ago `then` was, for "Last played": "Just now", "3 hours ago",
+/// "Yesterday", "5 days ago", "2 months ago". Both are Unix seconds.
+pub fn ago(now: u64, then: u64) -> String {
+    let ago = now.saturating_sub(then);
+    let (count, unit) = match ago {
+        0..3600 => return "Just now".into(),
+        3600..86_400 => (ago / 3600, "hour"),
+        86_400..172_800 => return "Yesterday".into(),
+        172_800..2_592_000 => (ago / 86_400, "day"),
+        2_592_000..31_536_000 => (ago / 2_592_000, "month"),
+        _ => (ago / 31_536_000, "year"),
+    };
+    let s = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{s} ago")
+}
+
 fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
     let c = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
     let h = (hue % 360.0) / 60.0;
@@ -237,6 +253,19 @@ mod tests {
         assert_eq!(initial("élan"), "É");
         assert_eq!(initial("—"), "");
         assert_eq!(initial(""), "");
+    }
+
+    #[test]
+    fn ago_text() {
+        let now = 1_800_000_000;
+        assert_eq!(ago(now, now), "Just now");
+        assert_eq!(ago(now, now + 60), "Just now");
+        assert_eq!(ago(now, now - 3600), "1 hour ago");
+        assert_eq!(ago(now, now - 5 * 3600), "5 hours ago");
+        assert_eq!(ago(now, now - 30 * 3600), "Yesterday");
+        assert_eq!(ago(now, now - 3 * 86_400), "3 days ago");
+        assert_eq!(ago(now, now - 40 * 86_400), "1 month ago");
+        assert_eq!(ago(now, now - 800 * 86_400), "2 years ago");
     }
 
     #[test]

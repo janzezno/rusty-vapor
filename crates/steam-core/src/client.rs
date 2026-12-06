@@ -126,6 +126,9 @@ pub enum Update {
     Games(Arc<HashMap<u32, GameState>>),
     /// Proton builds and choices, and which games need a Steam client.
     LaunchInfo(Arc<LaunchInfo>),
+    /// When each game was last started from rusty-vapor, as Unix seconds.
+    /// Games not listed haven't been started here.
+    LastPlayed(Arc<HashMap<u32, u64>>),
     /// The friends list and the player's status.
     Friends(Arc<FriendsView>),
     /// The connection dropped; the client reconnects on its own.
@@ -269,6 +272,7 @@ impl Client {
         let installed = self.installer.ready_dirs();
         self.games.check_steamworks(installed).await;
         self.tell(Update::LaunchInfo(self.games.info()));
+        self.tell(Update::LastPlayed(self.games.last_played()));
         self.tell_friends();
         loop {
             let online = match self.sign_in_saved().await {
@@ -804,8 +808,12 @@ impl Client {
                     .and_then(|a| a.linux_runtime.clone());
                 self.games.launch(appid, option, runtime, library, app, conn).await;
                 self.tell_games();
+                let playing = self.games.is_running(appid);
+                if playing {
+                    self.tell(Update::LastPlayed(self.games.last_played()));
+                }
                 Changed {
-                    playing: self.games.is_running(appid),
+                    playing,
                     ..Changed::default()
                 }
             }

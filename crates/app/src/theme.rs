@@ -322,6 +322,17 @@ pub fn card_frame(hovered: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// Over the art of the big "Recently played" card: darker towards the foot,
+/// where the logo and the Play button sit.
+pub fn hero_shade(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(vertical(Color { a: 0.05, ..BG }, Color { a: 0.85, ..BG })),
+        border: border::rounded(RADIUS),
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
 /// The foot of a hero banner, fading into the page.
 pub fn hero_fade(_theme: &Theme) -> container::Style {
     container::Style {

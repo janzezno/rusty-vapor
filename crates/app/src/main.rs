@@ -147,6 +147,8 @@ struct App {
     installs: Arc<HashMap<u32, InstallState>>,
     games: Arc<HashMap<u32, GameState>>,
     launch_info: Arc<LaunchInfo>,
+    /// When each game was last started here, as Unix seconds.
+    last_played: Arc<HashMap<u32, u64>>,
     /// The app whose row asks "Uninstall?".
     confirm_uninstall: Option<u32>,
     /// The library row under the pointer.
@@ -198,6 +200,7 @@ impl App {
             installs: Arc::default(),
             games: Arc::default(),
             launch_info: Arc::default(),
+            last_played: Arc::default(),
             confirm_uninstall: None,
             hovered: None,
             art: Arc::default(),
@@ -479,6 +482,10 @@ impl App {
                 self.games = games;
             }
             Update::LaunchInfo(info) => self.launch_info = info,
+            Update::LastPlayed(played) => {
+                self.last_played = played;
+                self.want_art();
+            }
             Update::Friends(friends) => self.friends = friends,
             Update::Art(art) => self.art = art,
             Update::Achievements {

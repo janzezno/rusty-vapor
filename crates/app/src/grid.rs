@@ -1,4 +1,5 @@
-//! The library as a grid of covers, with a shelf of installed games above it.
+//! The library as a grid of covers, with the games played last and a shelf
+//! of installed games above it.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -15,7 +16,7 @@ use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
 
 use crate::library::{RowState, Show, Spot, demo_of, human_size, list_id, note, small};
-use crate::ui::{caps, icon_button, icon_label, seeded_color};
+use crate::ui::{ago, caps, icon_button, icon_label, seeded_color};
 use crate::{App, Message, icons, theme};
 
 /// Space between covers, across and down.
@@ -44,6 +45,18 @@ const SHELF_GAP: f32 = 20.0;
 const DIVIDER: f32 = 1.0;
 /// Extra rows built above and below the viewport.
 const OVERSCAN: usize = 1;
+/// The widest the big "Recently played" card gets; it is as tall as a
+/// shelf cover with its title. It narrows, down to `HERO_MIN_WIDTH`, to make
+/// room for covers beside it.
+const HERO_WIDTH: f32 = 600.0;
+const HERO_MIN_WIDTH: f32 = 440.0;
+/// Covers after the big card, at most.
+const MAX_RECENT_COVERS: usize = 6;
+/// The logo on the big card, at most this tall and this share of its width.
+const HERO_LOGO: f32 = 72.0;
+const HERO_LOGO_SHARE: f32 = 0.55;
+/// The big card's Play (or Install) button.
+const HERO_ACTION: f32 = 150.0;
 
 /// How many covers fit across, and how big each is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,9 +92,32 @@ fn shelf_fits(viewport_width: f32) -> usize {
     (((available + GAP) / (SHELF_WIDTH + GAP)).floor() as usize).max(1)
 }
 
+/// How wide the big "Recently played" card is, and how many of `others`
+/// played before it fit after it as covers, in a scrollable `viewport_width`
+/// wide.
+fn recent_fits(viewport_width: f32, others: usize) -> (f32, usize) {
+    let available = (viewport_width - SCROLLBAR).max(SHELF_WIDTH);
+    let step = GAP + SHELF_WIDTH;
+    let covers = ((available - HERO_MIN_WIDTH).max(0.0) / step).floor() as usize;
+    let covers = covers.min(others).min(MAX_RECENT_COVERS);
+    let hero = (available - covers as f32 * step).min(HERO_WIDTH).floor();
+    (hero, covers)
+}
+
+/// The games played last, as indices into the library.
+pub struct Recent {
+    /// The one played last, on the big card.
+    pub hero: usize,
+    pub hero_width: f32,
+    /// The ones before it, newest first.
+    pub covers: Vec<usize>,
+}
+
 /// What is on screen in the grid, apart from the rows themselves.
 pub struct Layout {
     pub metrics: Metrics,
+    /// Games played last; `None` when nothing shown was ever started here.
+    pub recent: Option<Recent>,
     /// Installed games on the shelf, as indices into the library.
     pub shelf: Vec<usize>,
     /// How many shown games are installed, on the shelf or not.
@@ -91,12 +127,9 @@ pub struct Layout {
 impl Layout {
     /// Where the first row of the main grid starts, in the scrollable.
     fn grid_top(&self) -> f32 {
-        let shelf = if self.shelf.is_empty() {
-            0.0
-        } else {
-            HEADING + SHELF_HEIGHT + CAPTION + SHELF_GAP + DIVIDER
-        };
-        shelf + HEADING
+        let section = HEADING + SHELF_HEIGHT + CAPTION + SHELF_GAP + DIVIDER;
+        let sections = usize::from(self.recent.is_some()) + usize::from(!self.shelf.is_empty());
+        sections as f32 * section + HEADING
     }
 }
 
@@ -108,28 +141,48 @@ impl App {
         let plain = self.filter.trim().is_empty()
             && self.show == Show::All
             && self.sort != crate::library::Sort::InstalledFirst;
-        let (shelf, installed) = match (&self.library, plain) {
-            (Some(apps), true) => {
-                let installed: Vec<usize> = self
-                    .visible
-                    .iter()
-                    .copied()
-                    .filter(|&i| self.installed.contains(&apps[i].appid))
-                    .collect();
-                let count = installed.len();
-                let shelf = if count >= MIN_SHELF {
-                    installed.into_iter().take(shelf_fits(self.viewport_width)).collect()
-                } else {
-                    Vec::new()
-                };
-                (shelf, count)
-            }
-            _ => (Vec::new(), 0),
+        let Some(apps) = self.library.as_deref().filter(|_| plain) else {
+            return Layout {
+                metrics,
+                recent: None,
+                shelf: Vec::new(),
+                installed: 0,
+            };
+        };
+
+        let mut played: Vec<(u64, usize)> = self
+            .visible
+            .iter()
+            .filter_map(|&i| Some((*self.last_played.get(&apps[i].appid)?, i)))
+            .collect();
+        played.sort_unstable_by(|a, b| b.cmp(a));
+        let (hero_width, fit) = recent_fits(self.viewport_width, played.len().saturating_sub(1));
+        let recent = played.split_first().map(|(&(_, hero), rest)| Recent {
+            hero,
+            hero_width,
+            covers: rest.iter().take(fit).map(|&(_, i)| i).collect(),
+        });
+
+        // A game in the recent row isn't shown again on the shelf.
+        let in_recent = |i: &usize| recent.as_ref().is_some_and(|r| r.hero == *i || r.covers.contains(i));
+        let installed: Vec<usize> = self
+            .visible
+            .iter()
+            .copied()
+            .filter(|&i| self.installed.contains(&apps[i].appid))
+            .collect();
+        let count = installed.len();
+        let rest: Vec<usize> = installed.into_iter().filter(|i| !in_recent(i)).collect();
+        let shelf = if rest.len() >= MIN_SHELF {
+            rest.into_iter().take(shelf_fits(self.viewport_width)).collect()
+        } else {
+            Vec::new()
         };
         Layout {
             metrics,
+            recent,
             shelf,
-            installed,
+            installed: count,
         }
     }
 
@@ -158,6 +211,23 @@ impl App {
         };
 
         let mut content = column![].width(Fill).padding(iced::Padding::default().right(SCROLLBAR));
+        if let Some(recent) = &layout.recent {
+            let hero = &apps[recent.hero];
+            let big = hero_card(
+                hero,
+                self.last_played.get(&hero.appid).copied(),
+                recent.hero_width,
+                &self.row_state(hero.appid, Spot::Recent),
+            );
+            let covers = recent
+                .covers
+                .iter()
+                .map(|&i| card(i, Spot::Recent, SHELF_WIDTH, SHELF_HEIGHT));
+            content = content
+                .push(heading("Recently played"))
+                .push(container(row![big].extend(covers).spacing(GAP)).height(SHELF_HEIGHT + CAPTION + SHELF_GAP))
+                .push(rule::horizontal(DIVIDER));
+        }
         if !layout.shelf.is_empty() {
             let mut title = row![caps("Installed"), space().width(Fill)].align_y(Center);
             if layout.installed > layout.shelf.len() {
@@ -288,6 +358,75 @@ fn card<'a>(
         column![container(layers).width(width).height(height), title]
             .spacing(TITLE_GAP)
             .width(width),
+    )
+    .on_press(Message::OpenGame(id))
+    .on_enter(Message::Hover(id, state.spot, true))
+    .on_exit(Message::Hover(id, state.spot, false))
+    .into()
+}
+
+/// The game played last, as a wide card: its hero picture, its logo, when
+/// it was played and the button to play it again.
+fn hero_card<'a>(
+    app: &'a OwnedApp,
+    last_played: Option<u64>,
+    width: f32,
+    state: &RowState<'a>,
+) -> Element<'a, Message> {
+    let height = SHELF_HEIGHT + CAPTION;
+    let art = |kind| state.art.get(&(app.appid, kind));
+    let backdrop: Element<'a, Message> = match art(ArtKind::Hero).or(art(ArtKind::Cover)) {
+        Some(path) => image(image::Handle::from_path(path))
+            .width(width)
+            .height(height)
+            .content_fit(ContentFit::Cover)
+            .border_radius(theme::RADIUS)
+            .into(),
+        None => container(space())
+            .width(width)
+            .height(height)
+            .style(theme::tile(seeded_color(u64::from(app.appid))))
+            .into(),
+    };
+    let title: Element<'a, Message> = match art(ArtKind::Logo) {
+        Some(path) => image(image::Handle::from_path(path))
+            .height(HERO_LOGO)
+            .content_fit(ContentFit::ScaleDown)
+            .into(),
+        None => text(&app.name)
+            .size(theme::SECTION)
+            .font(theme::BOLD)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .into(),
+    };
+    let mut foot = row![container(action(app, state)).width(HERO_ACTION)]
+        .spacing(14)
+        .align_y(Center);
+    if let Some(when) = last_played {
+        foot = foot.push(note(format!(
+            "Last played {}",
+            ago(steam_core::played::now(), when).to_lowercase()
+        )));
+    }
+    let info = container(column![container(title).max_width(width * HERO_LOGO_SHARE), foot].spacing(14))
+        .width(width)
+        .height(height)
+        .padding(20)
+        .align_bottom(Fill)
+        .style(theme::hero_shade);
+
+    let id = app.appid;
+    mouse_area(
+        stack![
+            backdrop,
+            info,
+            container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(theme::card_frame(state.hovered)),
+        ]
+        .width(width)
+        .height(height),
     )
     .on_press(Message::OpenGame(id))
     .on_enter(Message::Hover(id, state.spot, true))
@@ -492,6 +631,31 @@ mod tests {
             assert!(n * SHELF_WIDTH + (n - 1.0) * GAP <= width - SCROLLBAR, "{width}");
             assert!((n + 1.0) * SHELF_WIDTH + n * GAP > width - SCROLLBAR, "{width}");
         }
+    }
+
+    #[test]
+    fn the_recent_row_fits_the_page() {
+        let step = GAP + SHELF_WIDTH;
+        // Narrow: the big card alone, as wide as there is room.
+        assert_eq!(recent_fits(412.0, 6), (400.0, 0));
+        // One game played: the big card at full width, nothing beside it.
+        assert_eq!(recent_fits(2560.0, 0), (HERO_WIDTH, 0));
+        for width in [600.0, 715.0, 960.0, 1400.0, 2560.0] {
+            let available = width - SCROLLBAR;
+            let (hero, covers) = recent_fits(width, 6);
+            assert!((HERO_MIN_WIDTH..=HERO_WIDTH).contains(&hero), "{width}: {hero}");
+            assert!(hero + covers as f32 * step <= available, "{width}");
+            // A narrower card would not have made room for one more cover.
+            assert!(
+                covers == MAX_RECENT_COVERS || HERO_MIN_WIDTH + (covers + 1) as f32 * step > available,
+                "{width}"
+            );
+        }
+        // At the page width of a 1280 px window with friends open, one cover fits.
+        assert_eq!(recent_fits(715.0, 6), (547.0, 1));
+        assert_eq!(recent_fits(2560.0, 6).1, MAX_RECENT_COVERS);
+        // Never more covers than games played.
+        assert_eq!(recent_fits(2560.0, 2), (HERO_WIDTH, 2));
     }
 
     #[test]

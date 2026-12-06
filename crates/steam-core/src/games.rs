@@ -19,6 +19,7 @@ use crate::depots::Platform;
 use crate::installs::{InstalledApp, LibraryFolder};
 use crate::launch::LaunchOption;
 use crate::library::OwnedApp;
+use crate::played::{self, LastPlayed};
 use crate::runner::{self, Ended, RunDirs, Wrapper};
 use crate::steam_home::SteamHome;
 
@@ -76,6 +77,8 @@ pub(crate) struct Games {
     tools: Vec<CompatTool>,
     choices: CompatChoices,
     steamworks: HashSet<u32>,
+    /// When each game was last started; saved in `data`.
+    played: LastPlayed,
     /// rusty-vapor's data folder, for Wine prefixes and logs.
     data: Option<PathBuf>,
     /// The steamclient shim games load, if it was built.
@@ -99,6 +102,7 @@ impl Games {
     /// Reads the saved Proton choices and looks for Proton. Blocks.
     pub fn load() -> Games {
         let (ended_tx, ended_rx) = mpsc::unbounded_channel();
+        let data = crate::dirs::app_data_dir();
         Games {
             states: HashMap::new(),
             running: HashMap::new(),
@@ -107,7 +111,11 @@ impl Games {
             tools: compat::detect(),
             choices: CompatChoices::load(),
             steamworks: HashSet::new(),
-            data: crate::dirs::app_data_dir(),
+            played: data
+                .as_deref()
+                .map(|d| LastPlayed::load_from(&d.join(played::FILE_NAME)))
+                .unwrap_or_default(),
+            data,
             shim: crate::steam_home::find_shim(),
             #[cfg(target_os = "linux")]
             ipc: None,
@@ -163,6 +171,11 @@ impl Games {
             steamworks: self.steamworks.clone(),
             has_shim: self.has_shim(),
         })
+    }
+
+    /// When each game was last started, as Unix seconds.
+    pub fn last_played(&self) -> Arc<HashMap<u32, u64>> {
+        Arc::new(self.played.to_map())
     }
 
     pub fn any_running(&self) -> bool {
@@ -303,6 +316,7 @@ impl Games {
             },
         );
         self.states.insert(appid, GameState::Running);
+        self.record_played(appid).await;
         let ended = self.ended_tx.clone();
         tokio::spawn(async move {
             // Only an explicit stop ends the game, not the sender going away.
@@ -355,6 +369,21 @@ impl Games {
             }
         }
         appid
+    }
+
+    /// Notes that `appid` started now, and saves that.
+    async fn record_played(&mut self, appid: u32) {
+        self.played.record(appid, played::now());
+        let Some(path) = self.data.as_deref().map(|d| d.join(played::FILE_NAME)) else {
+            return;
+        };
+        let played = self.played.clone();
+        let saved = tokio::task::spawn_blocking(move || played.save_to(&path))
+            .await
+            .expect("save task");
+        if let Err(err) = saved {
+            tracing::warn!(%err, "could not save when the game was last played");
+        }
     }
 
     fn forget_token(&self, token: Option<&str>) {
@@ -469,6 +498,7 @@ mod tests {
             tools: Vec::new(),
             choices: CompatChoices::default(),
             steamworks: HashSet::new(),
+            played: LastPlayed::default(),
             data: Some(root.join("data")),
             shim: None,
             #[cfg(target_os = "linux")]
@@ -518,12 +548,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_is_recorded_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut games, library, app, option) = setup(tmp.path(), "sleep 30");
+        let before = played::now();
+        games.launch(10, option, None, library, app, None).await;
+        let when = games.last_played()[&10];
+        assert!(when >= before && when <= played::now());
+        let saved = LastPlayed::load_from(&tmp.path().join("data").join(played::FILE_NAME));
+        assert_eq!(saved.get(10), Some(when));
+
+        games.stop(10);
+        games.ended().await;
+    }
+
+    #[tokio::test]
     async fn missing_program_fails_to_start() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut games, library, app, mut option) = setup(tmp.path(), "");
         option.executable = "gone.sh".into();
         games.launch(10, option, None, library, app, None).await;
         assert!(!games.any_running());
+        assert!(games.last_played().is_empty());
         assert!(matches!(
             games.states().get(&10),
             Some(GameState::Failed { note, details }) if note == "Can't start" && details.contains("gone.sh")

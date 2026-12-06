@@ -11,7 +11,7 @@ use steam_core::{AppKind, OwnedApp};
 
 use crate::library::{Choice, human_size, note, small};
 use crate::shell::Page;
-use crate::ui::{avatar, caps, hint, icon, icon_button, icon_label, placeholder, presence_color, seeded_color};
+use crate::ui::{ago, avatar, caps, hint, icon, icon_button, icon_label, placeholder, presence_color, seeded_color};
 use crate::{App, Message, icons, theme};
 
 const HERO_HEIGHT: f32 = 280.0;
@@ -134,7 +134,13 @@ impl App {
         let facts = row![
             fact("Platform", platform.to_owned()),
             fact("Size", "—".into()),
-            fact("Last played", "—".into()),
+            // Only starts from rusty-vapor are known; "—" for none yet.
+            fact(
+                "Last played",
+                self.last_played
+                    .get(&app.appid)
+                    .map_or_else(|| "—".into(), |&when| ago(steam_core::played::now(), when)),
+            ),
             fact("Playtime", "—".into()),
             fact(
                 "Achievements",

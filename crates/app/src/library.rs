@@ -32,6 +32,7 @@ pub fn list_id() -> Id {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Spot {
     List,
+    Recent,
     Shelf,
     Grid,
 }
@@ -252,7 +253,17 @@ impl App {
                 let end = (rows.end * layout.metrics.cols).min(self.visible.len());
                 let start = (rows.start * layout.metrics.cols).min(end);
                 let mut ids = Vec::new();
-                for &i in layout.shelf.iter().chain(&self.visible[start..end]) {
+                if let Some(recent) = &layout.recent {
+                    // The big card shows the hero and the logo; the cover
+                    // stands in for a missing hero.
+                    let app = &apps[recent.hero];
+                    ids.extend([ArtKind::Hero, ArtKind::Logo].map(|kind| (app.appid, kind)));
+                    if app.art.hero.is_none() {
+                        ids.push((app.appid, ArtKind::Cover));
+                    }
+                }
+                let covers = layout.recent.iter().flat_map(|r| &r.covers);
+                for &i in covers.chain(&layout.shelf).chain(&self.visible[start..end]) {
                     let app = &apps[i];
                     ids.push((app.appid, ArtKind::Cover));
                     // Without a cover, the card is made from the hero.
