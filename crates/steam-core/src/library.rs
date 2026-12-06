@@ -50,6 +50,10 @@ pub struct OwnedApp {
     pub appid: u32,
     pub name: String,
     pub kind: AppKind,
+    /// Every launch option; see [`crate::launch::for_platform`].
+    pub launch: Vec<crate::launch::LaunchOption>,
+    /// The Steam Linux Runtime the native Linux build runs inside, if any.
+    pub linux_runtime: Option<String>,
 }
 
 /// Brings `cache` up to date with `licenses`, fetching only what changed.
@@ -344,6 +348,7 @@ fn parse_app(appid: u32, change_number: u32, buffer: &[u8]) -> Option<CachedApp>
         name,
         kind,
         launch: crate::launch::parse(&root),
+        linux_runtime: crate::launch::linux_runtime(&root),
     })
 }
 
@@ -362,6 +367,7 @@ mod tests {
                 name: "Example".into(),
                 kind: AppKind::Game,
                 launch: vec![],
+                linux_runtime: None,
             }
         );
         assert_eq!(parse_app(10, 3, b""), None);
@@ -420,6 +426,7 @@ mod tests {
                             name: format!("App {id}"),
                             kind: AppKind::Game,
                             launch: vec![],
+                            linux_runtime: None,
                         },
                     )
                 })

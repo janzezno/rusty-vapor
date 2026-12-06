@@ -106,6 +106,26 @@ impl Installer {
         Arc::new(self.states.clone())
     }
 
+    /// `appid`'s library folder and install record, if it is fully installed
+    /// and not queued for an update.
+    pub fn ready(&self, appid: u32) -> Option<(LibraryFolder, InstalledApp)> {
+        if !matches!(self.states.get(&appid), Some(InstallState::Installed { .. })) {
+            return None;
+        }
+        Some((self.library.clone()?, self.installed.get(&appid)?.clone()))
+    }
+
+    /// The folders of the apps that are fully installed.
+    pub fn ready_dirs(&self) -> Vec<(u32, std::path::PathBuf)> {
+        self.installed
+            .keys()
+            .filter_map(|&appid| {
+                let (library, app) = self.ready(appid)?;
+                Some((appid, library.install_path(&app.installdir).ok()?))
+            })
+            .collect()
+    }
+
     /// Queues an install, update or resume of `appid`.
     pub fn enqueue(&mut self, appid: u32) {
         if self.running.as_ref().is_some_and(|r| r.appid == appid) || self.queue.contains(&appid) {
@@ -768,6 +788,7 @@ mod tests {
                 name: "Steamworks SDK Redist".into(),
                 kind: AppKind::Tool,
                 launch: vec![],
+                linux_runtime: None,
             },
         );
         let session = Session {

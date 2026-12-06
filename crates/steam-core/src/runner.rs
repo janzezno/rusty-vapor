@@ -34,8 +34,6 @@ pub enum LaunchError {
     NoLaunchOption,
     #[error("the game's program is missing: {0}")]
     MissingExecutable(PathBuf),
-    #[error("the game's program can't be run (not executable): {0}")]
-    NotExecutable(PathBuf),
     #[error("this Windows game needs Proton, and none was found")]
     NoCompatTool,
     #[error("{tool} needs the Steam Linux Runtime (app {appid}), which isn't installed")]
@@ -76,7 +74,7 @@ impl RunDirs {
     }
 }
 
-/// A command ready to start, with nothing done on disk yet.
+/// A command ready to start, with nothing changed on disk yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
     pub appid: u32,
@@ -86,26 +84,42 @@ pub struct LaunchPlan {
     pub env: Vec<(&'static str, OsString)>,
     /// The Wine prefix to create first, for Proton.
     pub compat_data: Option<PathBuf>,
-    /// The Proton build used, by name.
+    /// The Proton build or runtime used, by name.
     pub compat_tool: Option<String>,
+    /// Lines for the top of the game's log.
+    pub notes: Vec<String>,
+    /// A program to mark executable first. Steam's depot manifests often
+    /// leave the flag off a Linux game's main program, as the official
+    /// client sets it when starting the game.
+    pub make_executable: Option<PathBuf>,
 }
 
-/// The command that starts `appid` installed in `install_dir` with `option`.
-///
-/// `compat` is the Proton build to use: give it when the Windows build is
-/// installed on Linux, `None` otherwise.
+/// What a game runs inside.
+#[derive(Debug, Clone, Copy)]
+pub enum Wrapper<'a> {
+    /// Directly on the system.
+    None,
+    /// A Proton build, for the Windows build on Linux.
+    Proton(&'a CompatTool),
+    /// A Steam Linux Runtime container, for a native Linux build that asks for one.
+    Runtime(&'a CompatTool),
+}
+
+/// The command that starts `appid` installed in `install_dir` with `option`,
+/// inside `wrapper`.
 pub fn plan(
     appid: u32,
     install_dir: &Path,
     option: &LaunchOption,
-    compat: Option<&CompatTool>,
+    wrapper: Wrapper<'_>,
     dirs: &RunDirs,
 ) -> Result<LaunchPlan, LaunchError> {
     let exe = install_dir.join(option.executable_path());
     if option.executable_path().as_os_str().is_empty() {
         return Err(LaunchError::NoLaunchOption);
     }
-    if !exe.exists() {
+    let is_app_bundle = cfg!(target_os = "macos") && exe.extension().is_some_and(|e| e == "app");
+    if !(exe.is_file() || is_app_bundle && exe.is_dir()) {
         return Err(LaunchError::MissingExecutable(exe));
     }
     let cwd = install_dir.join(option.workingdir_path());
@@ -113,8 +127,14 @@ pub fn plan(
     let id = OsString::from(appid.to_string());
     let mut env = vec![("SteamAppId", id.clone()), ("SteamGameId", id.clone())];
 
-    let Some(tool) = compat else {
-        if cfg!(target_os = "macos") && exe.extension().is_some_and(|e| e == "app") {
+    let (tool, proton) = match wrapper {
+        Wrapper::None => (None, false),
+        Wrapper::Proton(tool) => (Some(tool), true),
+        Wrapper::Runtime(tool) => (Some(tool), false),
+    };
+    let make_executable = (!proton && !is_executable(&exe)).then(|| exe.clone());
+    let Some(tool) = tool else {
+        if is_app_bundle {
             let mut all: Vec<OsString> = vec!["-W".into(), "-n".into(), exe.into_os_string(), "--args".into()];
             all.extend(args);
             return Ok(LaunchPlan {
@@ -125,13 +145,14 @@ pub fn plan(
                 env,
                 compat_data: None,
                 compat_tool: None,
+                notes: Vec::new(),
+                make_executable: None,
             });
-        }
-        if !is_executable(&exe) {
-            return Err(LaunchError::NotExecutable(exe));
         }
         return Ok(LaunchPlan {
             appid,
+            notes: Vec::new(),
+            make_executable,
             program: exe.into_os_string(),
             args,
             cwd,
@@ -153,15 +174,19 @@ pub fn plan(
     all.push(exe.into_os_string());
     all.extend(args);
 
-    let compat_data = dirs.compat_data(appid);
+    // The runtime's container sees the game, the library and the tools
+    // through these; Proton also keeps its Wine prefix in STEAM_COMPAT_DATA_PATH.
     let tool_paths = std::env::join_paths(tool.dirs()).unwrap_or_default();
     env.extend([
         ("STEAM_COMPAT_APP_ID", id),
-        ("STEAM_COMPAT_DATA_PATH", compat_data.clone().into_os_string()),
         ("STEAM_COMPAT_INSTALL_PATH", install_dir.as_os_str().to_owned()),
         ("STEAM_COMPAT_LIBRARY_PATHS", dirs.library.as_os_str().to_owned()),
         ("STEAM_COMPAT_TOOL_PATHS", tool_paths),
     ]);
+    let compat_data = proton.then(|| dirs.compat_data(appid));
+    if let Some(data) = &compat_data {
+        env.push(("STEAM_COMPAT_DATA_PATH", data.clone().into_os_string()));
+    }
     if let Some(client) = &dirs.steam_client {
         env.push(("STEAM_COMPAT_CLIENT_INSTALL_PATH", client.as_os_str().to_owned()));
     }
@@ -171,8 +196,10 @@ pub fn plan(
         args: all,
         cwd,
         env,
-        compat_data: Some(compat_data),
+        compat_data,
         compat_tool: Some(tool.name.clone()),
+        notes: Vec::new(),
+        make_executable,
     })
 }
 
@@ -215,8 +242,21 @@ fn is_executable(path: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
+fn is_executable(_: &Path) -> bool {
+    true
+}
+
+/// Adds the execute bit wherever the read bit is set, like `chmod +x`.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = path.metadata()?.permissions().mode();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | (mode & 0o444) >> 2))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Whether the game ships the Steamworks API library. Such games usually
@@ -253,6 +293,15 @@ pub fn uses_steamworks(install_dir: &Path) -> bool {
     false
 }
 
+/// How a game's run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// It closed by itself, with the status of the process that was started.
+    Exited(std::process::ExitStatus),
+    /// It was stopped.
+    Stopped,
+}
+
 /// A started game.
 #[derive(Debug)]
 pub struct Game {
@@ -269,10 +318,19 @@ pub fn spawn(plan: &LaunchPlan, log: &Path) -> io::Result<Game> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    if let Some(program) = &plan.make_executable {
+        make_executable(program)?;
+    }
     let mut out = std::fs::File::create(log)?;
     writeln!(out, "rusty-vapor: starting app {}", plan.appid)?;
     if let Some(tool) = &plan.compat_tool {
         writeln!(out, "rusty-vapor: with {tool}")?;
+    }
+    if let Some(program) = &plan.make_executable {
+        writeln!(out, "rusty-vapor: marked {} executable", program.display())?;
+    }
+    for note in &plan.notes {
+        writeln!(out, "rusty-vapor: {note}")?;
     }
     writeln!(out, "rusty-vapor: in {}", plan.cwd.display())?;
     writeln!(out, "rusty-vapor: {:?} {:?}", plan.program, plan.args)?;
@@ -303,15 +361,16 @@ impl Game {
 
     /// Waits until the game has ended, or until `stop` completes, which asks
     /// the game to close and kills it if it doesn't within a few seconds.
-    pub async fn run(mut self, stop: impl Future<Output = ()>) -> io::Result<()> {
+    pub async fn run(mut self, stop: impl Future<Output = ()>) -> io::Result<Ended> {
         let mut stop = std::pin::pin!(stop);
-        tokio::select! {
-            status = self.child.wait() => {
-                let status = status?;
-                tracing::info!(pid = self.pid, %status, "game process ended");
+        let status = tokio::select! {
+            status = self.child.wait() => status?,
+            () = &mut stop => {
+                self.terminate().await?;
+                return Ok(Ended::Stopped);
             }
-            () = &mut stop => return self.terminate().await,
-        }
+        };
+        tracing::info!(pid = self.pid, %status, "game process ended");
         // Programs it started (a launcher's game, Wine's server) may still run.
         #[cfg(unix)]
         while group::alive(self.pid) {
@@ -321,11 +380,11 @@ impl Game {
                     group::signal(self.pid, group::Signal::Term);
                     self.wait_group(STOP_GRACE).await;
                     group::signal(self.pid, group::Signal::Kill);
-                    break;
+                    return Ok(Ended::Stopped);
                 }
             }
         }
-        Ok(())
+        Ok(Ended::Exited(status))
     }
 
     #[cfg(unix)]
@@ -450,7 +509,7 @@ mod tests {
             10,
             &install,
             &option(r".\bin\game.sh", "-fullscreen", "bin"),
-            None,
+            Wrapper::None,
             &dirs(tmp.path()),
         )
         .unwrap();
@@ -458,22 +517,46 @@ mod tests {
         assert_eq!(p.args, ["-fullscreen"]);
         assert_eq!(p.cwd, install.join("bin"));
         assert_eq!(p.env, [("SteamAppId", "10".into()), ("SteamGameId", "10".into())]);
-        assert_eq!((p.compat_data, p.compat_tool), (None, None));
+        assert_eq!((p.compat_data, p.compat_tool, p.make_executable), (None, None, None));
 
-        let missing = plan(10, &install, &option("gone.sh", "", ""), None, &dirs(tmp.path()));
+        let missing = plan(
+            10,
+            &install,
+            &option("gone.sh", "", ""),
+            Wrapper::None,
+            &dirs(tmp.path()),
+        );
         assert_eq!(missing, Err(LaunchError::MissingExecutable(install.join("gone.sh"))));
-        let empty = plan(10, &install, &option("", "", ""), None, &dirs(tmp.path()));
+        let empty = plan(10, &install, &option("", "", ""), Wrapper::None, &dirs(tmp.path()));
         assert_eq!(empty, Err(LaunchError::NoLaunchOption));
     }
 
+    /// Steam's manifests may leave the execute flag off the main program.
     #[cfg(unix)]
-    #[test]
-    fn native_needs_execute_bit() {
+    #[tokio::test]
+    async fn native_program_made_executable() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let install = tmp.path().join("Game");
-        touch(&install.join("game.x86_64"), false);
-        let p = plan(10, &install, &option("game.x86_64", "", ""), None, &dirs(tmp.path()));
-        assert_eq!(p, Err(LaunchError::NotExecutable(install.join("game.x86_64"))));
+        let exe = install.join("game.x86_64");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(&exe, "#!/bin/sh\necho ran\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let p = plan(
+            10,
+            &install,
+            &option("game.x86_64", "", ""),
+            Wrapper::None,
+            &dirs(tmp.path()),
+        )
+        .unwrap();
+        assert_eq!(p.make_executable.as_ref(), Some(&exe));
+        let log = tmp.path().join("10.log");
+        let ended = spawn(&p, &log).unwrap().run(std::future::pending()).await.unwrap();
+        assert!(matches!(ended, Ended::Exited(status) if status.success()));
+        assert_eq!(exe.metadata().unwrap().permissions().mode() & 0o777, 0o750);
+        assert!(std::fs::read_to_string(&log).unwrap().contains("ran"));
     }
 
     /// A Proton build and the runtime it needs, in a fake official client.
@@ -514,7 +597,14 @@ mod tests {
         let install = tmp.path().join("library/steamapps/common/Game");
         touch(&install.join("bin/Game.exe"), false);
         let d = dirs(tmp.path());
-        let p = plan(10, &install, &option(r"bin\Game.exe", "-dx11", ""), Some(&tool), &d).unwrap();
+        let p = plan(
+            10,
+            &install,
+            &option(r"bin\Game.exe", "-dx11", ""),
+            Wrapper::Proton(&tool),
+            &d,
+        )
+        .unwrap();
 
         let runtime = tool.dirs()[1].to_path_buf();
         assert_eq!(p.program, runtime.join("_v2-entry-point").into_os_string());
@@ -545,6 +635,38 @@ mod tests {
     }
 
     #[test]
+    fn native_in_runtime_plan() {
+        let tmp = tempfile::tempdir().unwrap();
+        proton(tmp.path(), true); // installs the sniper runtime too
+        let runtime = compat::find_runtime_in(&[tmp.path().join("Steam")], &[], "SteamLinuxRuntime_sniper").unwrap();
+        let install = tmp.path().join("library/steamapps/common/Game");
+        touch(&install.join("game.sh"), true);
+        let d = dirs(tmp.path());
+        let p = plan(
+            10,
+            &install,
+            &option("game.sh", "-x", ""),
+            Wrapper::Runtime(&runtime),
+            &d,
+        )
+        .unwrap();
+
+        assert_eq!(p.program, runtime.dir.join("_v2-entry-point").into_os_string());
+        let args: Vec<OsString> = vec![
+            "--verb=waitforexitandrun".into(),
+            "--".into(),
+            install.join("game.sh").into_os_string(),
+            "-x".into(),
+        ];
+        assert_eq!(p.args, args);
+        assert_eq!(p.compat_data, None);
+        assert_eq!(p.compat_tool.as_deref(), Some("SteamLinuxRuntime_sniper"));
+        let env = |key: &str| p.env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
+        assert_eq!(env("STEAM_COMPAT_INSTALL_PATH"), Some(install.into_os_string()));
+        assert_eq!(env("STEAM_COMPAT_DATA_PATH"), None);
+    }
+
+    #[test]
     fn proton_without_its_runtime() {
         let tmp = tempfile::tempdir().unwrap();
         let tool = proton(tmp.path(), false);
@@ -554,7 +676,7 @@ mod tests {
             10,
             &install,
             &option("Game.exe", "", ""),
-            Some(&tool),
+            Wrapper::Proton(&tool),
             &dirs(tmp.path()),
         );
         assert_eq!(
@@ -585,6 +707,8 @@ mod tests {
             env: vec![],
             compat_data: Some(tmp.join("prefix")),
             compat_tool: None,
+            notes: Vec::new(),
+            make_executable: None,
         }
     }
 
@@ -600,7 +724,8 @@ mod tests {
         )
         .unwrap();
         let started = std::time::Instant::now();
-        game.run(std::future::pending()).await.unwrap();
+        let ended = game.run(std::future::pending()).await.unwrap();
+        assert!(matches!(ended, Ended::Exited(status) if status.success()));
         assert!(
             started.elapsed() >= Duration::from_millis(900),
             "waited for the background part"
@@ -619,7 +744,8 @@ mod tests {
         let game = spawn(&script_plan(tmp.path(), "sleep 30 & sleep 30"), &log).unwrap();
         let pid = game.pid();
         let started = std::time::Instant::now();
-        game.run(tokio::time::sleep(Duration::from_millis(300))).await.unwrap();
+        let ended = game.run(tokio::time::sleep(Duration::from_millis(300))).await.unwrap();
+        assert_eq!(ended, Ended::Stopped);
         assert!(started.elapsed() < Duration::from_secs(5), "SIGTERM was enough");
         assert!(!group::alive(pid), "both sleeps are gone");
     }

@@ -8,11 +8,14 @@ use std::sync::Arc;
 
 use iced::futures::SinkExt;
 use iced::widget::{
-    Id, button, center, checkbox, column, container, operation, progress_bar, qr_code, row, scrollable, space, text,
-    text_input,
+    Id, button, center, checkbox, column, container, operation, pick_list, progress_bar, qr_code, row, scrollable,
+    space, text, text_input, tooltip,
 };
 use iced::{Element, Fill, Subscription, Task, Theme};
+use steam_core::depots::Platform;
+use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::InstallState;
+use steam_core::launch::{self, LaunchOption};
 use steam_core::{AppKind, Command, CommandSender, OwnedApp, Update};
 
 /// Fixed height of a library row, so only visible rows need to be built.
@@ -53,6 +56,9 @@ enum Message {
     /// Ask before uninstalling (`Some`), or drop the question (`None`).
     AskUninstall(Option<u32>),
     Uninstall(u32),
+    Launch(u32, LaunchOption),
+    Stop(u32),
+    SetCompatTool(u32, String),
 }
 
 enum Screen {
@@ -90,6 +96,8 @@ struct App {
     viewport_height: f32,
 
     installs: Arc<HashMap<u32, InstallState>>,
+    games: Arc<HashMap<u32, GameState>>,
+    launch_info: Arc<LaunchInfo>,
     /// The app whose row asks "Uninstall?".
     confirm_uninstall: Option<u32>,
 }
@@ -111,6 +119,8 @@ impl App {
             scroll_y: 0.0,
             viewport_height: 600.0,
             installs: Arc::default(),
+            games: Arc::default(),
+            launch_info: Arc::default(),
             confirm_uninstall: None,
         }
     }
@@ -175,6 +185,12 @@ impl App {
                 self.confirm_uninstall = None;
                 self.send(Command::Uninstall(appid));
             }
+            Message::Launch(appid, option) => self.send(Command::Launch { appid, option }),
+            Message::Stop(appid) => self.send(Command::Stop(appid)),
+            Message::SetCompatTool(appid, tool) => self.send(Command::SetCompatTool {
+                appid,
+                tool: Some(tool),
+            }),
         }
         Task::none()
     }
@@ -226,6 +242,8 @@ impl App {
                 }
             }
             Update::Installs(installs) => self.installs = installs,
+            Update::Games(games) => self.games = games,
+            Update::LaunchInfo(info) => self.launch_info = info,
             Update::Disconnected(text) => self.banner = Some(text),
         }
         Task::none()
@@ -244,7 +262,7 @@ impl App {
             Some(apps) => apps
                 .iter()
                 .enumerate()
-                .filter(|(_, app)| self.show_all || app.kind == AppKind::Game)
+                .filter(|(_, app)| self.show_all || matches!(app.kind, AppKind::Game | AppKind::Demo))
                 .filter(|(_, app)| needle.is_empty() || app.name.to_lowercase().contains(&needle))
                 .map(|(i, _)| i)
                 .collect(),
@@ -405,8 +423,15 @@ impl App {
 
         let rows = self.visible[first..end].iter().map(|&i| {
             let app = &apps[i];
-            let confirming = self.confirm_uninstall == Some(app.appid);
-            app_row(app, self.installs.get(&app.appid), confirming)
+            app_row(
+                app,
+                &RowState {
+                    install: self.installs.get(&app.appid),
+                    game: self.games.get(&app.appid),
+                    info: &self.launch_info,
+                    confirming: self.confirm_uninstall == Some(app.appid),
+                },
+            )
         });
         let content = column![space().height(first as f32 * ROW_HEIGHT)]
             .extend(rows)
@@ -421,7 +446,16 @@ impl App {
     }
 }
 
-fn app_row<'a>(app: &'a OwnedApp, install: Option<&'a InstallState>, confirming: bool) -> Element<'a, Message> {
+/// What a library row shows besides the app itself.
+struct RowState<'a> {
+    install: Option<&'a InstallState>,
+    game: Option<&'a GameState>,
+    info: &'a LaunchInfo,
+    /// The row asks "Uninstall?".
+    confirming: bool,
+}
+
+fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
     let kind = match app.kind {
         AppKind::Game => "",
         AppKind::Application => "App",
@@ -435,7 +469,7 @@ fn app_row<'a>(app: &'a OwnedApp, install: Option<&'a InstallState>, confirming:
             text(&app.name).size(15).width(Fill),
             text(kind).size(12),
             text(app.appid).size(12).width(80).align_x(iced::Right),
-            install_controls(app, install, confirming),
+            install_controls(app, state),
         ]
         .spacing(12)
         .align_y(iced::Center),
@@ -447,13 +481,14 @@ fn app_row<'a>(app: &'a OwnedApp, install: Option<&'a InstallState>, confirming:
 }
 
 /// The install state and buttons at the end of a library row.
-fn install_controls<'a>(app: &OwnedApp, state: Option<&'a InstallState>, confirming: bool) -> Element<'a, Message> {
+fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
     let id = app.appid;
+    let confirming = state.confirming;
     let small = |label: &'a str, message: Message| button(text(label).size(13)).padding([3, 10]).on_press(message);
     let quiet = |label: &'a str, message: Message| small(label, message).style(button::secondary);
     let note = |s: String| text(s).size(12);
 
-    let controls: Element<'a, Message> = match state {
+    let controls: Element<'a, Message> = match state.install {
         _ if confirming => row![
             note("Uninstall?".into()),
             small("Yes", Message::Uninstall(id)).style(button::danger),
@@ -503,20 +538,107 @@ fn install_controls<'a>(app: &OwnedApp, state: Option<&'a InstallState>, confirm
         Some(InstallState::Installed {
             update_available,
             windows_build,
-        }) => {
-            let mut r = row![].spacing(8).align_y(iced::Center);
-            if *windows_build {
-                r = r.push(note("Windows version".into()));
-            }
-            r = if *update_available {
-                r.push(small("Update", Message::Install(id)))
-            } else {
-                r.push(note("Installed".into()))
-            };
-            r.push(quiet("Uninstall", Message::AskUninstall(Some(id)))).into()
-        }
+        }) => game_controls(app, *update_available, *windows_build, state),
     };
     controls
+}
+
+/// Controls for an installed game: play or stop, and what affects starting it.
+fn game_controls<'a>(
+    app: &'a OwnedApp,
+    update_available: bool,
+    windows_build: bool,
+    state: &RowState<'a>,
+) -> Element<'a, Message> {
+    let id = app.appid;
+    let small = |label: &'a str, message: Message| button(text(label).size(13)).padding([3, 10]).on_press(message);
+    let quiet = |label: &'a str, message: Message| small(label, message).style(button::secondary);
+    let note = |s: &'a str| text(s).size(12);
+    let mut r = row![].spacing(8).align_y(iced::Center);
+
+    match state.game {
+        Some(GameState::Running) => return r.push(note("Running")).push(quiet("Stop", Message::Stop(id))).into(),
+        Some(GameState::Stopping) => return r.push(note("Stopping…")).into(),
+        Some(GameState::Failed { note: short, details }) => {
+            r = r.push(hint(text(short).size(12).style(text::danger), details));
+        }
+        None => {}
+    }
+    if state.info.steamworks.contains(&id) {
+        r = r.push(hint(
+            note("May need Steam"),
+            "This game uses the Steamworks API. Such games usually only start while a Steam client \
+             is running. rusty-vapor can't stand in for one yet.",
+        ));
+    }
+
+    let platform = if windows_build {
+        Platform::Windows
+    } else {
+        Platform::current()
+    };
+    if windows_build {
+        r = r.push(note("Windows version"));
+        let tools = &state.info.compat_tools;
+        if platform != Platform::current() && !tools.is_empty() {
+            let selected = state.info.compat_choices.get(&id).or(tools.first()).cloned();
+            r = r.push(
+                pick_list(tools.clone(), selected, move |tool| Message::SetCompatTool(id, tool))
+                    .text_size(12)
+                    .padding([3, 8])
+                    .width(150),
+            );
+        }
+    }
+    if update_available {
+        r = r.push(small("Update", Message::Install(id)));
+    }
+
+    let options = launch::for_platform(&app.launch, platform);
+    match options.split_first() {
+        Some((first, rest)) => {
+            r = r.push(small("Play", Message::Launch(id, (*first).clone())));
+            if !rest.is_empty() {
+                let others: Vec<Choice> = rest.iter().map(|o| Choice((*o).clone())).collect();
+                r = r.push(
+                    pick_list(others, None::<Choice>, move |c| Message::Launch(id, c.0))
+                        .placeholder("More…")
+                        .text_size(12)
+                        .padding([3, 8])
+                        .width(90),
+                );
+            }
+        }
+        None => r = r.push(hint(note("Can't start"), "Steam lists no way to start this build.")),
+    }
+    r.push(quiet("Uninstall", Message::AskUninstall(Some(id)))).into()
+}
+
+/// A launch option in the "More…" list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Choice(LaunchOption);
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.description.is_empty() && !self.0.arguments.is_empty() {
+            write!(f, "{} {}", self.0.executable, self.0.arguments)
+        } else {
+            f.write_str(self.0.label())
+        }
+    }
+}
+
+/// `content` with `details` shown on hover.
+fn hint<'a>(content: impl Into<Element<'a, Message>>, details: &'a str) -> Element<'a, Message> {
+    tooltip(
+        content,
+        container(text(details).size(13))
+            .padding(8)
+            .max_width(360)
+            .style(container::rounded_box),
+        tooltip::Position::Top,
+    )
+    .into()
 }
 
 fn human_size(bytes: u64) -> String {

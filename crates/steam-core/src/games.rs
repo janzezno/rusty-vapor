@@ -1,0 +1,413 @@
+//! Games started from the library, and what Steam is told is being played.
+//!
+//! The client task owns a `Games`. Each started game is watched by its own
+//! task, which reports back through a channel when the game has ended. Games
+//! keep running through sign-outs and lost connections; when the client is
+//! online again it tells Steam about them again.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use steam_proto::CMsgClientGamesPlayed;
+use steam_proto::c_msg_client_games_played::GamePlayed;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::compat::{self, CompatChoices, CompatTool};
+use crate::depots::Platform;
+use crate::installs::{InstalledApp, LibraryFolder};
+use crate::launch::LaunchOption;
+use crate::runner::{self, Ended, RunDirs, Wrapper};
+
+/// A game that ends sooner than this after starting is reported as failing.
+const QUICK_EXIT: Duration = Duration::from_secs(10);
+
+/// What the UI shows for a game that was started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameState {
+    Running,
+    /// Asked to close.
+    Stopping,
+    /// Couldn't start, or closed right after starting. A short note for the
+    /// row, and the details.
+    Failed {
+        note: String,
+        details: String,
+    },
+}
+
+/// What the UI needs to offer launching.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaunchInfo {
+    /// Names of the Proton builds found, the default first. Empty except on Linux.
+    pub compat_tools: Vec<String>,
+    /// The Proton build picked for each game; games not listed use the default.
+    pub compat_choices: HashMap<u32, String>,
+    /// Installed games that ship the Steamworks API and likely need a Steam client.
+    pub steamworks: HashSet<u32>,
+}
+
+pub(crate) struct Games {
+    states: HashMap<u32, GameState>,
+    running: HashMap<u32, Running>,
+    ended_tx: mpsc::UnboundedSender<(u32, std::io::Result<Ended>)>,
+    ended_rx: mpsc::UnboundedReceiver<(u32, std::io::Result<Ended>)>,
+    tools: Vec<CompatTool>,
+    choices: CompatChoices,
+    steamworks: HashSet<u32>,
+    /// rusty-vapor's data folder, for Wine prefixes and logs.
+    data: Option<PathBuf>,
+}
+
+struct Running {
+    pid: u32,
+    started: Instant,
+    log: PathBuf,
+    /// Taken when the game is asked to stop.
+    stop: Option<oneshot::Sender<()>>,
+}
+
+impl Games {
+    /// Reads the saved Proton choices and looks for Proton. Blocks.
+    pub fn load() -> Games {
+        let (ended_tx, ended_rx) = mpsc::unbounded_channel();
+        Games {
+            states: HashMap::new(),
+            running: HashMap::new(),
+            ended_tx,
+            ended_rx,
+            tools: compat::detect(),
+            choices: CompatChoices::load(),
+            steamworks: HashSet::new(),
+            data: crate::dirs::app_data_dir(),
+        }
+    }
+
+    pub fn states(&self) -> Arc<HashMap<u32, GameState>> {
+        Arc::new(self.states.clone())
+    }
+
+    pub fn info(&self) -> Arc<LaunchInfo> {
+        Arc::new(LaunchInfo {
+            compat_tools: self.tools.iter().map(|t| t.name.clone()).collect(),
+            compat_choices: self
+                .choices
+                .iter()
+                .map(|(appid, name)| (appid, name.to_owned()))
+                .collect(),
+            steamworks: self.steamworks.clone(),
+        })
+    }
+
+    pub fn any_running(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    pub fn is_running(&self, appid: u32) -> bool {
+        self.running.contains_key(&appid)
+    }
+
+    /// Starts `appid` with `option`. `linux_runtime` is the Steam Linux
+    /// Runtime its native Linux build asks for. Failures show in [`Games::states`].
+    pub async fn launch(
+        &mut self,
+        appid: u32,
+        option: LaunchOption,
+        linux_runtime: Option<String>,
+        library: LibraryFolder,
+        app: InstalledApp,
+    ) {
+        if self.is_running(appid) {
+            return;
+        }
+        let choices = self.choices.clone();
+        let data = self.data.clone();
+        let planned = tokio::task::spawn_blocking(move || {
+            let install_dir = library.install_path(&app.installdir).map_err(|e| e.to_string())?;
+            let dirs = RunDirs {
+                data: data.ok_or(runner::LaunchError::NoDataDir.to_string())?,
+                library: library.root().to_path_buf(),
+                steam_client: compat::official_client_root(),
+            };
+            let needs_compat = app.windows_build && Platform::current() != Platform::Windows;
+            // Looked for again, so that a Proton installed meanwhile counts.
+            let tools = if needs_compat { compat::detect() } else { Vec::new() };
+            let mut notes = Vec::new();
+            let runtime = match linux_runtime {
+                Some(name) if !needs_compat && Platform::current() == Platform::Linux => {
+                    let found = compat::find_runtime(&name);
+                    if found.is_none() {
+                        tracing::warn!(appid, runtime = %name, "runtime not installed, running the game directly");
+                        notes.push(format!("{name} is not installed; running the game directly"));
+                    }
+                    found
+                }
+                _ => None,
+            };
+            let wrapper = if needs_compat {
+                Wrapper::Proton(
+                    choices
+                        .tool_for(&tools, appid)
+                        .ok_or(runner::LaunchError::NoCompatTool.to_string())?,
+                )
+            } else if let Some(runtime) = &runtime {
+                Wrapper::Runtime(runtime)
+            } else {
+                Wrapper::None
+            };
+            let mut plan = runner::plan(appid, &install_dir, &option, wrapper, &dirs).map_err(|e| e.to_string())?;
+            plan.notes = notes;
+            Ok::<_, String>((plan, dirs.log(appid), needs_compat.then_some(tools)))
+        })
+        .await
+        .expect("launch task");
+
+        let (plan, log, tools) = match planned {
+            Ok(planned) => planned,
+            Err(error) => {
+                tracing::warn!(appid, %error, "can't launch");
+                self.fail(appid, "Can't start", error);
+                return;
+            }
+        };
+        if let Some(tools) = tools {
+            self.tools = tools;
+        }
+        let game = match runner::spawn(&plan, &log) {
+            Ok(game) => game,
+            Err(err) => {
+                tracing::warn!(appid, %err, "could not start game");
+                self.fail(
+                    appid,
+                    "Can't start",
+                    format!("Could not start {:?}: {err}", plan.program),
+                );
+                return;
+            }
+        };
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        self.running.insert(
+            appid,
+            Running {
+                pid: game.pid(),
+                started: Instant::now(),
+                log,
+                stop: Some(stop_tx),
+            },
+        );
+        self.states.insert(appid, GameState::Running);
+        let ended = self.ended_tx.clone();
+        tokio::spawn(async move {
+            // Only an explicit stop ends the game, not the sender going away.
+            let stop = async {
+                if stop_rx.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let result = game.run(stop).await;
+            let _ = ended.send((appid, result));
+        });
+    }
+
+    /// Asks `appid` to close.
+    pub fn stop(&mut self, appid: u32) {
+        if let Some(stop) = self.running.get_mut(&appid).and_then(|r| r.stop.take()) {
+            let _ = stop.send(());
+            self.states.insert(appid, GameState::Stopping);
+        }
+    }
+
+    /// Waits for a game to end, and updates the states. Returns its app id.
+    pub async fn ended(&mut self) -> u32 {
+        let (appid, result) = self.ended_rx.recv().await.expect("Games holds a sender");
+        let Some(running) = self.running.remove(&appid) else {
+            return appid;
+        };
+        let log = running.log.display();
+        match result {
+            Ok(Ended::Exited(status)) if running.started.elapsed() < QUICK_EXIT => {
+                tracing::warn!(appid, %status, "game closed right after starting");
+                let mut details = format!("The game closed right after starting ({status}).");
+                if self.steamworks.contains(&appid) {
+                    details.push_str(" It uses Steamworks, which needs a Steam client running.");
+                }
+                details.push_str(&format!(" Its output is in {log}"));
+                self.fail(appid, "Closed at once", details);
+            }
+            Ok(_) => {
+                self.states.remove(&appid);
+            }
+            Err(err) => {
+                tracing::warn!(appid, %err, "lost track of game");
+                self.fail(
+                    appid,
+                    "Error",
+                    format!("Lost track of the game: {err}. Its output is in {log}"),
+                );
+            }
+        }
+        appid
+    }
+
+    fn fail(&mut self, appid: u32, note: &str, details: String) {
+        self.states.insert(
+            appid,
+            GameState::Failed {
+                note: note.to_owned(),
+                details,
+            },
+        );
+    }
+
+    /// Picks the Proton build for `appid` (`None`: the default) and saves the choice.
+    pub async fn set_compat_tool(&mut self, appid: u32, tool: Option<String>) {
+        self.choices.set(appid, tool);
+        let choices = self.choices.clone();
+        let saved = tokio::task::spawn_blocking(move || choices.save())
+            .await
+            .expect("save task");
+        if let Err(err) = saved {
+            tracing::warn!(%err, "could not save Proton choice");
+        }
+    }
+
+    /// Looks through the given installs for the Steamworks API.
+    pub async fn check_steamworks(&mut self, installs: Vec<(u32, PathBuf)>) {
+        let found = tokio::task::spawn_blocking(move || {
+            installs
+                .into_iter()
+                .map(|(appid, dir)| (appid, runner::uses_steamworks(&dir)))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("scan task");
+        for (appid, uses) in found {
+            if uses {
+                self.steamworks.insert(appid);
+            } else {
+                self.steamworks.remove(&appid);
+            }
+        }
+    }
+
+    /// What to tell Steam is being played.
+    pub fn games_played(&self) -> CMsgClientGamesPlayed {
+        let mut appids: Vec<(&u32, &Running)> = self.running.iter().collect();
+        appids.sort_by_key(|(appid, _)| **appid);
+        CMsgClientGamesPlayed {
+            games_played: appids
+                .into_iter()
+                .map(|(&appid, running)| GamePlayed {
+                    game_id: Some(u64::from(appid)),
+                    process_id: Some(running.pid),
+                    ..Default::default()
+                })
+                .collect(),
+            client_os_type: Some(steam_auth::OS_TYPE as u32),
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// `Games` with its data in `root`, and a library there with one game
+    /// whose program is the shell script `script`.
+    fn setup(root: &std::path::Path, script: &str) -> (Games, LibraryFolder, InstalledApp, LaunchOption) {
+        use std::os::unix::fs::PermissionsExt;
+        let library = LibraryFolder::new(root.join("library"));
+        let app = InstalledApp {
+            appid: 10,
+            name: "Test".into(),
+            installdir: "Test".into(),
+            buildid: 1,
+            complete: true,
+            depots: vec![],
+            size_on_disk: 0,
+            windows_build: false,
+            last_updated: 0,
+        };
+        let dir = library.install_path("Test").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("run.sh");
+        std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let option = LaunchOption {
+            executable: "run.sh".into(),
+            arguments: String::new(),
+            workingdir: String::new(),
+            description: String::new(),
+            kind: "default".into(),
+            oslist: "linux".into(),
+            arch: 0,
+        };
+        let (ended_tx, ended_rx) = mpsc::unbounded_channel();
+        let games = Games {
+            states: HashMap::new(),
+            running: HashMap::new(),
+            ended_tx,
+            ended_rx,
+            tools: Vec::new(),
+            choices: CompatChoices::default(),
+            steamworks: HashSet::new(),
+            data: Some(root.join("data")),
+        };
+        (games, library, app, option)
+    }
+
+    #[tokio::test]
+    async fn quick_exit_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut games, library, app, option) = setup(tmp.path(), "echo started; sleep 0.3");
+        games.launch(10, option, None, library, app).await;
+        assert_eq!(games.states().get(&10), Some(&GameState::Running));
+        let played = games.games_played();
+        assert_eq!(played.games_played.len(), 1);
+        assert_eq!(played.games_played[0].game_id, Some(10));
+        assert!(played.games_played[0].process_id.is_some_and(|pid| pid > 0));
+
+        assert_eq!(games.ended().await, 10);
+        assert!(!games.any_running());
+        assert!(games.games_played().games_played.is_empty());
+        let Some(GameState::Failed { note, details }) = games.states().get(&10).cloned() else {
+            panic!("closed at once: {:?}", games.states());
+        };
+        assert_eq!(note, "Closed at once");
+        assert!(details.contains("data/logs/10.log"), "{details}");
+        let log = std::fs::read_to_string(tmp.path().join("data/logs/10.log")).unwrap();
+        assert!(log.contains("started"));
+    }
+
+    #[tokio::test]
+    async fn stop_clears_the_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut games, library, app, option) = setup(tmp.path(), "sleep 30");
+        games
+            .launch(10, option.clone(), None, library.clone(), app.clone())
+            .await;
+        // Starting it again while it runs does nothing.
+        games.launch(10, option, None, library, app).await;
+        assert_eq!(games.running.len(), 1);
+
+        games.stop(10);
+        assert_eq!(games.states().get(&10), Some(&GameState::Stopping));
+        assert_eq!(games.ended().await, 10);
+        assert!(games.states().is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_program_fails_to_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut games, library, app, mut option) = setup(tmp.path(), "");
+        option.executable = "gone.sh".into();
+        games.launch(10, option, None, library, app).await;
+        assert!(!games.any_running());
+        assert!(matches!(
+            games.states().get(&10),
+            Some(GameState::Failed { note, details }) if note == "Can't start" && details.contains("gone.sh")
+        ));
+    }
+}

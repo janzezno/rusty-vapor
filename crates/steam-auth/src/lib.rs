@@ -18,4 +18,4 @@ pub mod store;
 
 pub use error::{Error, Result};
 pub use logon::{logon, logon_message};
-pub use session::{AuthSession, CodeKind, Confirmation, Tokens};
+pub use session::{AuthSession, CodeKind, Confirmation, OS_TYPE, Tokens};

@@ -15,7 +15,7 @@ use crate::launch::LaunchOption;
 use crate::library::{AppKind, OwnedApp};
 
 const MAGIC: &[u8; 4] = b"RVLC";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// What the cache knows about one account's library.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,6 +41,8 @@ pub struct CachedApp {
     pub kind: AppKind,
     /// Every launch option for the public branch, from `config/launch`.
     pub launch: Vec<LaunchOption>,
+    /// The Steam Linux Runtime the native Linux build runs inside, if any.
+    pub linux_runtime: Option<String>,
 }
 
 impl LibraryCache {
@@ -57,6 +59,8 @@ impl LibraryCache {
                 appid,
                 name: app.name.clone(),
                 kind: app.kind,
+                launch: app.launch.clone(),
+                linux_runtime: app.linux_runtime.clone(),
             })
             .collect();
         apps.sort_by_cached_key(|a| (a.name.to_lowercase(), a.appid));
@@ -154,7 +158,8 @@ fn kind_from_u8(byte: u8) -> AppKind {
 //   u32:count { u32:packageid u32:change_number u32:count { u32:appid } }
 //   u32:count { u32:appid u32:change_number u8:kind str:name
 //               u32:count { str:executable str:arguments str:workingdir
-//                           str:description str:kind str:oslist u8:arch } }
+//                           str:description str:kind str:oslist u8:arch }
+//               str:linux_runtime (empty for none) }
 //   str = u32:len bytes (UTF-8)
 
 fn encode(cache: &LibraryCache) -> Vec<u8> {
@@ -194,6 +199,7 @@ fn encode(cache: &LibraryCache) -> Vec<u8> {
             }
             out.push(o.arch);
         }
+        put_str(&mut out, app.linux_runtime.as_deref().unwrap_or_default());
     }
     out
 }
@@ -244,6 +250,7 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
                 arch: r.take(1)?[0],
             });
         }
+        let linux_runtime = Some(r.string()?).filter(|s| !s.is_empty());
         apps.insert(
             id,
             CachedApp {
@@ -251,6 +258,7 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
                 name,
                 kind,
                 launch,
+                linux_runtime,
             },
         );
     }
@@ -334,6 +342,7 @@ mod tests {
                                 arch: 0,
                             },
                         ],
+                        linux_runtime: Some("SteamLinuxRuntime_sniper".into()),
                     },
                 ),
                 (
@@ -343,6 +352,7 @@ mod tests {
                         name: "a tool".into(),
                         kind: AppKind::Tool,
                         launch: vec![],
+                        linux_runtime: None,
                     },
                 ),
             ]),

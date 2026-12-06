@@ -25,9 +25,31 @@ Early. Working today:
   what changed since last time is fetched from Steam
 - Installing, updating and uninstalling games, with progress, pause and resume.
   On Linux and macOS, games without a native build get their Windows build
-  (marked "Windows version"), ready for running through Proton later.
+  (marked "Windows version").
+- Playing installed games, and stopping them. Windows versions run through a
+  Proton build that is already installed (see below), chosen per game. While a
+  game runs, Steam shows you as in-game and counts playtime.
 
-Next: launching games.
+Most games use the Steamworks API, and those only start while a Steam client is
+running. rusty-vapor can't stand in for one yet, so for now that limits it to
+games without Steamworks (the library notes these as "May need Steam").
+That is the next thing to build.
+
+### Proton
+
+rusty-vapor doesn't download Proton. It uses the builds the official client
+installed (Valve's Proton, and tools like GE-Proton in `compatibilitytools.d`),
+together with the Steam Linux Runtime each one needs. You can also put a Proton
+build in `~/.local/share/rusty-vapor/compat/`. It only reads those folders.
+Each game gets its own Wine prefix in `~/.local/share/rusty-vapor/compatdata/`.
+
+Native Linux games that ask for a Steam Linux Runtime (most newer ones) run
+inside it too, as in the official client, so they find the libraries they were
+built against. If that runtime isn't installed, the game runs directly.
+
+A game's output goes to `~/.local/share/rusty-vapor/logs/<app id>.log`; look
+there when a game won't start. `cargo run -p steam-core --example compat_tools`
+lists the Proton builds found.
 
 ### Where games go
 
@@ -51,7 +73,7 @@ the official client's folders.
 | `steam-net` | Server discovery, packet framing, connection, request/response matching |
 | `steam-auth` | Login flow and token storage |
 | `steam-content` | Depot keys, manifests, CDN chunk downloads (decrypt, decompress, verify), writing installs |
-| `steam-core` | Background client task (sign-in, reconnects), library loading and cache, install queue and library folder, VDF |
+| `steam-core` | Background client task (sign-in, reconnects), library loading and cache, install queue and library folder, launching games and Proton, VDF |
 | `app` | The iced desktop app (binary `rusty-vapor`) |
 
 ## Building and running

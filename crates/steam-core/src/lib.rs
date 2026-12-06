@@ -8,6 +8,7 @@ pub mod client;
 pub mod compat;
 pub mod depots;
 pub mod dirs;
+pub mod games;
 pub mod installer;
 pub mod installs;
 pub mod launch;

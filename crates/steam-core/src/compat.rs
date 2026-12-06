@@ -159,26 +159,7 @@ pub fn official_client_root() -> Option<PathBuf> {
 /// `libraries` are more library folders (rusty-vapor's own).
 pub(crate) fn detect_in(steam_roots: &[PathBuf], tool_dirs: &[PathBuf], libraries: &[PathBuf]) -> Vec<CompatTool> {
     let roots = unique_dirs(steam_roots.iter().cloned());
-
-    // Every app in every library folder that is a tool, by app id.
-    let library_dirs = unique_dirs(
-        roots
-            .iter()
-            .flat_map(|root| library_folders(root))
-            .chain(libraries.iter().cloned()),
-    );
-    let mut by_appid: HashMap<u32, (String, PathBuf, Manifest)> = HashMap::new();
-    for lib in &library_dirs {
-        let folder = LibraryFolder::new(lib);
-        for (appid, app) in folder.scan() {
-            let Ok(dir) = folder.install_path(&app.installdir) else {
-                continue;
-            };
-            if let Some(manifest) = read_manifest(&dir) {
-                by_appid.entry(appid).or_insert((app.name, dir, manifest));
-            }
-        }
-    }
+    let by_appid = tool_apps(&roots, libraries);
 
     let mut found: Vec<(String, PathBuf, Manifest)> = by_appid
         .values()
@@ -221,6 +202,57 @@ pub(crate) fn detect_in(steam_roots: &[PathBuf], tool_dirs: &[PathBuf], librarie
         tools.insert(0, default);
     }
     tools
+}
+
+/// Every app in the library folders that is a tool (has a `toolmanifest.vdf`),
+/// by app id: its name, folder and manifest.
+fn tool_apps(roots: &[PathBuf], libraries: &[PathBuf]) -> HashMap<u32, (String, PathBuf, Manifest)> {
+    let library_dirs = unique_dirs(
+        roots
+            .iter()
+            .flat_map(|root| library_folders(root))
+            .chain(libraries.iter().cloned()),
+    );
+    let mut by_appid = HashMap::new();
+    for lib in &library_dirs {
+        let folder = LibraryFolder::new(lib);
+        for (appid, app) in folder.scan() {
+            let Ok(dir) = folder.install_path(&app.installdir) else {
+                continue;
+            };
+            if let Some(manifest) = read_manifest(&dir) {
+                by_appid.entry(appid).or_insert((app.name, dir, manifest));
+            }
+        }
+    }
+    by_appid
+}
+
+/// The Steam Linux Runtime named `name` in a game's `config/app_mappings`
+/// (e.g. `SteamLinuxRuntime_sniper`, which is also its install folder's name),
+/// for running a native Linux game inside it. `None` if it isn't installed,
+/// and on other OSes than Linux. Reads the disk.
+pub fn find_runtime(name: &str) -> Option<CompatTool> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    find_runtime_in(&official_client_roots(), crate::dirs::library_dir().as_slice(), name)
+}
+
+pub(crate) fn find_runtime_in(steam_roots: &[PathBuf], libraries: &[PathBuf], name: &str) -> Option<CompatTool> {
+    let roots = unique_dirs(steam_roots.iter().cloned());
+    let by_appid = tool_apps(&roots, libraries);
+    let (_, (title, dir, manifest)) = by_appid
+        .iter()
+        .filter(|(_, (_, dir, _))| !is_proton(dir) && file_name(dir).eq_ignore_ascii_case(name))
+        .min_by_key(|(appid, _)| **appid)?;
+    Some(CompatTool {
+        name: title.clone(),
+        dir: dir.clone(),
+        build_time: build_time(dir),
+        command: manifest.command.clone(),
+        runtime: requirement(manifest.requires, &by_appid, 0),
+    })
 }
 
 /// The tool a game gets when the user hasn't picked one: the newest release
@@ -384,6 +416,11 @@ impl CompatChoices {
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, vdf::to_text("CompatToolMapping", &root))?;
         std::fs::rename(&tmp, path)
+    }
+
+    /// Every game with a picked tool, and the tool's name.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.by_app.iter().map(|(&appid, name)| (appid, name.as_str()))
     }
 
     /// The tool picked for `appid`, by name.
@@ -565,6 +602,26 @@ mod tests {
         let link = steam.clone();
         let tools = detect_in(&[link, steam.clone()], &[steam.join("compatibilitytools.d")], &[steam]);
         assert_eq!(tools.len(), 5);
+    }
+
+    #[test]
+    fn finds_runtime_by_folder_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (steam, _) = machine(tmp.path());
+        let sniper = find_runtime_in(std::slice::from_ref(&steam), &[], "steamlinuxruntime_sniper").unwrap();
+        assert_eq!(sniper.name, "SteamLinuxRuntime_sniper");
+        let command = sniper.command("waitforexitandrun").unwrap();
+        assert_eq!(
+            command,
+            [
+                sniper.dir.join("_v2-entry-point").into_os_string(),
+                "--verb=waitforexitandrun".into(),
+                "--".into()
+            ]
+        );
+        // Proton is a tool too, but not a runtime; unknown names find nothing.
+        assert_eq!(find_runtime_in(std::slice::from_ref(&steam), &[], "Proton 10.0"), None);
+        assert_eq!(find_runtime_in(&[steam], &[], "SteamLinuxRuntime_soldier"), None);
     }
 
     #[test]

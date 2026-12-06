@@ -8,6 +8,9 @@
 //!
 //! Installs run from the `Installer` queue while online. What is installed
 //! is known from disk, so it shows offline too.
+//!
+//! Games are started and stopped by `Games`, online or not. They keep running
+//! through sign-outs and reconnects; while online, Steam is told which are running.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,7 +23,9 @@ use steam_proto::{CMsgClientLicenseList, EMsg};
 use tokio::sync::mpsc;
 
 use crate::cache::{self, LibraryCache};
+use crate::games::{GameState, Games, LaunchInfo};
 use crate::installer::{InstallState, Installer, Session};
+use crate::launch::LaunchOption;
 use crate::library::{self, OwnedApp};
 
 /// What the UI asks the client to do.
@@ -40,6 +45,18 @@ pub enum Command {
     /// Stop an install; installing again resumes it.
     Pause(u32),
     Uninstall(u32),
+    /// Start an installed game with one of its launch options.
+    Launch {
+        appid: u32,
+        option: LaunchOption,
+    },
+    /// Ask a running game to close.
+    Stop(u32),
+    /// Pick the Proton build for a game; `None` for the default.
+    SetCompatTool {
+        appid: u32,
+        tool: Option<String>,
+    },
 }
 
 /// What the client tells the UI.
@@ -69,6 +86,10 @@ pub enum Update {
     Library(Arc<Vec<OwnedApp>>),
     /// Apps that are installed, queued or installing. Apps not listed are not installed.
     Installs(Arc<HashMap<u32, InstallState>>),
+    /// Games that are running, stopping or failed to start. Games not listed aren't running.
+    Games(Arc<HashMap<u32, GameState>>),
+    /// Proton builds and choices, and which games need a Steam client.
+    LaunchInfo(Arc<LaunchInfo>),
     /// The connection dropped; the client reconnects on its own.
     Disconnected(String),
 }
@@ -88,7 +109,7 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (update_tx, update_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let installer = tokio::task::spawn_blocking(Installer::load)
+        let (installer, games) = tokio::task::spawn_blocking(|| (Installer::load(), Games::load()))
             .await
             .expect("library scan task");
         let client = Client {
@@ -97,6 +118,8 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
             device: device_name(),
             http: cm::HttpClient::new(),
             installer,
+            games,
+            apps: Arc::default(),
         };
         client.run().await
     });
@@ -111,6 +134,9 @@ struct Client {
     device: String,
     http: cm::HttpClient,
     installer: Installer,
+    games: Games,
+    /// The library as last shown, for a game's launch details.
+    apps: Arc<Vec<OwnedApp>>,
 }
 
 /// A logged-on connection.
@@ -148,6 +174,9 @@ impl Client {
 
     async fn run(mut self) {
         self.tell_installs();
+        let installed = self.installer.ready_dirs();
+        self.games.check_steamworks(installed).await;
+        self.tell(Update::LaunchInfo(self.games.info()));
         loop {
             let online = match self.sign_in_saved().await {
                 Ok(online) => online,
@@ -189,7 +218,7 @@ impl Client {
         let library = load_cache(&saved.account_name).await;
         let library_shown = !library.is_empty();
         if library_shown {
-            self.tell(Update::Library(Arc::new(library.apps())));
+            self.show_library(library.apps());
         }
 
         loop {
@@ -226,9 +255,10 @@ impl Client {
                                 return Err(Offline::NeedLogin(None));
                             }
                             Some(command) => {
-                                self.on_install_command(&command).await;
+                                self.on_command(command).await;
                             }
                         },
+                        _ = self.games.ended() => self.tell_games(),
                     }
                 }
                 Err(err) => {
@@ -383,6 +413,9 @@ impl Client {
         self.tell(Update::Busy("Loading your library…".into()));
         self.installer.start_next(&session(&online, &self.http));
         self.tell_installs();
+        if self.games.any_running() {
+            self.send_playing(&online.conn);
+        }
 
         let mut progress_tick = tokio::time::interval(PROGRESS_INTERVAL);
         progress_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -403,7 +436,7 @@ impl Client {
                             Ok(changed) => {
                                 if changed || !online.library_shown {
                                     online.library_shown = true;
-                                    self.tell(Update::Library(Arc::new(online.library.apps())));
+                                    self.show_library(online.library.apps());
                                 }
                                 save_cache(&online.account_name, &online.library).await;
                                 if self.installer.check_updates(&session(&online, &self.http)).await {
@@ -432,9 +465,13 @@ impl Client {
                         return Ended::Logout(online.account_name);
                     }
                     Some(command) => {
-                        if self.on_install_command(&command).await {
+                        let changed = self.on_command(command).await;
+                        if changed.installs {
                             self.installer.start_next(&session(&online, &self.http));
                             self.tell_installs();
+                        }
+                        if changed.playing {
+                            self.send_playing(&online.conn);
                         }
                     }
                 },
@@ -442,6 +479,13 @@ impl Client {
                     self.installer.on_finished(appid, result);
                     self.installer.start_next(&session(&online, &self.http));
                     self.tell_installs();
+                    let installed = self.installer.ready_dirs().into_iter().filter(|(id, _)| *id == appid).collect();
+                    self.games.check_steamworks(installed).await;
+                    self.tell(Update::LaunchInfo(self.games.info()));
+                }
+                _ = self.games.ended() => {
+                    self.tell_games();
+                    self.send_playing(&online.conn);
                 }
                 _ = progress_tick.tick(), if self.installer.is_running() => {
                     if self.installer.tick() {
@@ -461,17 +505,89 @@ impl Client {
         self.tell(Update::Installs(self.installer.states()));
     }
 
-    /// Handles the install commands; `false` for any other command.
-    async fn on_install_command(&mut self, command: &Command) -> bool {
-        match *command {
-            Command::Install(appid) => self.installer.enqueue(appid),
-            Command::Pause(appid) => self.installer.pause(appid),
-            Command::Uninstall(appid) => self.installer.uninstall(appid).await,
-            _ => return false,
-        }
-        self.tell_installs();
-        true
+    fn show_library(&mut self, apps: Vec<OwnedApp>) {
+        self.apps = Arc::new(apps);
+        self.tell(Update::Library(self.apps.clone()));
     }
+
+    fn tell_games(&self) {
+        self.tell(Update::Games(self.games.states()));
+    }
+
+    /// Handles the install and game commands, which work online and offline.
+    /// Sign-in commands are ignored here.
+    async fn on_command(&mut self, command: Command) -> Changed {
+        match command {
+            // A running game's files stay as they are.
+            Command::Install(appid) | Command::Pause(appid) | Command::Uninstall(appid)
+                if self.games.is_running(appid) =>
+            {
+                Changed::default()
+            }
+            Command::Install(appid) => self.install_command(|i| i.enqueue(appid)),
+            Command::Pause(appid) => self.install_command(|i| i.pause(appid)),
+            Command::Uninstall(appid) => {
+                self.installer.uninstall(appid).await;
+                self.install_command(|_| {})
+            }
+            Command::Launch { appid, option } => {
+                let Some((library, app)) = self.installer.ready(appid) else {
+                    return Changed::default();
+                };
+                let runtime = self
+                    .apps
+                    .iter()
+                    .find(|a| a.appid == appid)
+                    .and_then(|a| a.linux_runtime.clone());
+                self.games.launch(appid, option, runtime, library, app).await;
+                self.tell_games();
+                Changed {
+                    playing: self.games.is_running(appid),
+                    ..Changed::default()
+                }
+            }
+            Command::Stop(appid) => {
+                self.games.stop(appid);
+                self.tell_games();
+                Changed::default()
+            }
+            Command::SetCompatTool { appid, tool } => {
+                self.games.set_compat_tool(appid, tool).await;
+                self.tell(Update::LaunchInfo(self.games.info()));
+                Changed::default()
+            }
+            Command::LoginWithPassword { .. }
+            | Command::LoginWithQr
+            | Command::SubmitCode(_)
+            | Command::CancelLogin
+            | Command::Logout => Changed::default(),
+        }
+    }
+
+    fn install_command(&mut self, change: impl FnOnce(&mut Installer)) -> Changed {
+        change(&mut self.installer);
+        self.tell_installs();
+        Changed {
+            installs: true,
+            ..Changed::default()
+        }
+    }
+
+    /// Tells Steam which games are running, so friends see it and playtime counts.
+    fn send_playing(&self, conn: &Connection) {
+        if let Err(err) = conn.send(EMsg::ClientGamesPlayedWithDataBlob, &self.games.games_played()) {
+            tracing::warn!(%err, "could not tell Steam what is being played");
+        }
+    }
+}
+
+/// What a command changed, for the online loop to act on.
+#[derive(Debug, Default)]
+struct Changed {
+    /// The install queue changed.
+    installs: bool,
+    /// The set of running games changed.
+    playing: bool,
 }
 
 fn session<'a>(online: &'a Online, http: &'a cm::HttpClient) -> Session<'a> {

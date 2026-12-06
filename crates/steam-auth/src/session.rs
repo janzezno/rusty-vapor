@@ -18,7 +18,7 @@ use crate::password::encrypt_password;
 use crate::{Error, Result};
 
 /// `EOSType` the client reports. -203 is generic Linux.
-pub(crate) const OS_TYPE: i32 = if cfg!(target_os = "linux") {
+pub const OS_TYPE: i32 = if cfg!(target_os = "linux") {
     -203
 } else if cfg!(target_os = "macos") {
     -102
