@@ -64,6 +64,10 @@ enum Message {
     SetCompatTool(u32, String),
     ToggleFriends,
     SetStatus(Status),
+    AddFriendInput(String),
+    AddFriend,
+    AcceptFriend(u64),
+    DeclineFriend(u64),
 }
 
 enum Screen {
@@ -108,6 +112,8 @@ struct App {
 
     friends: Arc<FriendsView>,
     show_friends: bool,
+    /// What is typed in the friends panel's "add friend" field.
+    add_friend: String,
 }
 
 impl App {
@@ -132,6 +138,7 @@ impl App {
             confirm_uninstall: None,
             friends: Arc::default(),
             show_friends: true,
+            add_friend: String::new(),
         }
     }
 
@@ -203,6 +210,14 @@ impl App {
             }),
             Message::ToggleFriends => self.show_friends = !self.show_friends,
             Message::SetStatus(status) => self.send(Command::SetStatus(status)),
+            Message::AddFriendInput(input) => self.add_friend = input,
+            Message::AddFriend => {
+                if !self.add_friend.trim().is_empty() {
+                    self.send(Command::AddFriend(self.add_friend.clone()));
+                }
+            }
+            Message::AcceptFriend(id) => self.send(Command::AcceptFriend(id)),
+            Message::DeclineFriend(id) => self.send(Command::DeclineFriend(id)),
         }
         Task::none()
     }
@@ -430,7 +445,7 @@ impl App {
 
         let library = column![header, tools, list].spacing(14).padding(20);
         if self.show_friends {
-            row![library, friends::panel(&self.friends)].into()
+            row![library, friends::panel(&self.friends, &self.add_friend)].into()
         } else {
             library.into()
         }

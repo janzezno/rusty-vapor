@@ -26,8 +26,35 @@ mod flag {
 pub const REQUESTED_FLAGS: u32 =
     flag::STATUS | flag::PLAYER_NAME | flag::PRESENCE | flag::LAST_SEEN | flag::GAME_EXTRA_INFO;
 
-/// `EFriendRelationship::Friend`.
-const FRIEND: u32 = 3;
+/// Where someone on the friends list stands with the player
+/// (`EFriendRelationship`: 2, 3 and 4; other values aren't shown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relationship {
+    /// They sent the player a friend request.
+    RequestReceived,
+    Friend,
+    /// The player sent them a friend request.
+    RequestSent,
+}
+
+impl Relationship {
+    fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            2 => Some(Relationship::RequestReceived),
+            3 => Some(Relationship::Friend),
+            4 => Some(Relationship::RequestSent),
+            _ => None,
+        }
+    }
+
+    fn raw(self) -> u32 {
+        match self {
+            Relationship::RequestReceived => 2,
+            Relationship::Friend => 3,
+            Relationship::RequestSent => 4,
+        }
+    }
+}
 
 /// `EPersonaState` values.
 mod persona {
@@ -297,25 +324,42 @@ impl Friends {
         self.personas().filter_map(|p| p.avatar)
     }
 
+    /// Personas that are shown: friends, requests and the player.
     fn personas(&self) -> impl Iterator<Item = &Persona> {
         self.people
             .values()
-            .filter(|p| p.relationship == FRIEND)
+            .filter(|p| Relationship::from_raw(p.relationship).is_some())
             .filter_map(|p| p.persona.as_ref())
             .chain(self.my_persona.as_ref())
     }
 
-    /// The list as the UI shows it: friends only, in game first, then online,
-    /// away and offline, each by name.
+    pub fn me_id(&self) -> u64 {
+        self.me
+    }
+
+    /// Where `steamid` stands with the player, if on the list.
+    pub fn relationship(&self, steamid: u64) -> Option<Relationship> {
+        Relationship::from_raw(self.people.get(&steamid)?.relationship)
+    }
+
+    /// The name Steam gave for someone on the list, if known.
+    pub fn name(&self, steamid: u64) -> Option<&str> {
+        let persona = self.people.get(&steamid)?.persona.as_ref()?;
+        Some(persona.name.as_str()).filter(|n| !n.is_empty())
+    }
+
+    /// The people with `relationship` as the UI shows them: in game first,
+    /// then online, away and offline, each by name.
     pub fn rows(
         &self,
+        relationship: Relationship,
         game_name: impl Fn(u32) -> Option<String>,
         avatar: impl Fn(AvatarHash) -> Option<PathBuf>,
     ) -> Vec<FriendRow> {
         let mut rows: Vec<FriendRow> = self
             .people
             .iter()
-            .filter(|(_, p)| p.relationship == FRIEND)
+            .filter(|(_, p)| p.relationship == relationship.raw())
             .map(|(&id, p)| {
                 let persona = p.persona.clone().unwrap_or_default();
                 let nickname = self.nicknames.get(&id).cloned();
@@ -402,6 +446,70 @@ pub struct FriendsView {
     pub me: Option<(String, Option<PathBuf>)>,
     /// Empty while the status is Offline: Steam doesn't say what friends do then.
     pub friends: Vec<FriendRow>,
+    /// Friend requests the player got, and those they sent. Empty while Offline.
+    pub requests: Vec<FriendRow>,
+    pub sent: Vec<FriendRow>,
+    /// How the last "add friend" went.
+    pub notice: Option<String>,
+}
+
+/// Someone to add, as the player typed them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddTarget {
+    Id(u64),
+    /// A custom profile link (`steamcommunity.com/id/<name>`), looked up online.
+    CustomUrl(String),
+}
+
+const HOW_TO_ADD: &str = "Enter a friend code, a SteamID or a steamcommunity.com profile link.";
+
+/// Reads a friend code (the number Steam shows as "Your Friend Code"), a
+/// SteamID64, or a steamcommunity.com `/profiles/` or `/id/` link.
+pub fn parse_add(input: &str) -> Result<AddTarget, &'static str> {
+    let text = input.trim();
+    let link = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+        .unwrap_or(text);
+    let link = link.strip_prefix("www.").unwrap_or(link);
+    if let Some(path) = link.strip_prefix("steamcommunity.com/") {
+        let mut parts = path.split(['/', '?', '#']);
+        return match (parts.next(), parts.next()) {
+            (Some("profiles"), Some(id)) => id
+                .parse()
+                .ok()
+                .filter(|&id| is_person(id))
+                .map(AddTarget::Id)
+                .ok_or(HOW_TO_ADD),
+            (Some("id"), Some(name)) if is_custom_url(name) => Ok(AddTarget::CustomUrl(name.to_owned())),
+            _ => Err(HOW_TO_ADD),
+        };
+    }
+    let number: u64 = match text.parse() {
+        Ok(n) if text.bytes().all(|b| b.is_ascii_digit()) => n,
+        _ => return Err(HOW_TO_ADD),
+    };
+    if is_person(number) {
+        return Ok(AddTarget::Id(number));
+    }
+    match u32::try_from(number) {
+        Ok(code) if code != 0 => Ok(AddTarget::Id(SteamId::INDIVIDUAL_UNKNOWN.0 | u64::from(code))),
+        _ => Err(HOW_TO_ADD),
+    }
+}
+
+/// A person's SteamID64 in the public universe.
+fn is_person(id: u64) -> bool {
+    let id = SteamId(id);
+    id.0 >> 56 == 1 && id.account_type() == ACCOUNT_TYPE_INDIVIDUAL && id.account_id() != 0
+}
+
+/// Custom profile URLs are 2–32 letters, digits, `_` or `-`.
+fn is_custom_url(name: &str) -> bool {
+    (2..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 #[cfg(test)]
@@ -448,7 +556,11 @@ mod tests {
     }
 
     fn rows(friends: &Friends) -> Vec<FriendRow> {
-        friends.rows(|appid| (appid == 440).then(|| "Team Fortress 2".into()), |_| None)
+        friends.rows(
+            Relationship::Friend,
+            |appid| (appid == 440).then(|| "Team Fortress 2".into()),
+            |_| None,
+        )
     }
 
     #[test]
@@ -456,8 +568,12 @@ mod tests {
         let mut friends = Friends::new(ME);
         let ask = friends.apply_list(&list(false, &[(ALICE, 3), (BOB, 2), (GROUP, 3)]));
         assert_eq!(ask, vec![ALICE, BOB]);
-        // Only friends are listed; Bob's request comes later (PR B).
+        // Bob sent a request: he is listed apart.
         assert_eq!(rows(&friends).len(), 1);
+        assert_eq!(friends.relationship(BOB), Some(Relationship::RequestReceived));
+        let requests = friends.rows(Relationship::RequestReceived, |_| None, |_| None);
+        assert_eq!(requests[0].steamid, BOB);
+        assert_eq!(friends.relationship(GROUP), None);
 
         friends.apply_persona(&persona(REQUESTED_FLAGS, named(ALICE, "Alice", 1)));
         // An incremental change: Bob becomes a friend; Alice is already known.
@@ -597,6 +713,56 @@ mod tests {
         assert_eq!(rows(&friends).len(), 1);
         // Strangers are ignored.
         assert!(!friends.apply_persona(&persona(REQUESTED_FLAGS, named(BOB, "Bob", 1))));
+    }
+
+    #[test]
+    fn requests_become_friends_or_go() {
+        let mut friends = Friends::new(ME);
+        friends.apply_list(&list(false, &[(ALICE, 2), (BOB, 4)]));
+        friends.apply_persona(&persona(REQUESTED_FLAGS, named(ALICE, "Alice", 1)));
+        assert_eq!(friends.name(ALICE), Some("Alice"));
+        // Requests have avatars too.
+        assert_eq!(friends.avatars().count(), 1);
+        assert_eq!(friends.rows(Relationship::RequestSent, |_| None, |_| None).len(), 1);
+
+        // Alice's request is accepted, Bob's is turned down.
+        friends.apply_list(&list(true, &[(ALICE, 3), (BOB, 0)]));
+        assert_eq!(friends.relationship(ALICE), Some(Relationship::Friend));
+        assert_eq!(friends.relationship(BOB), None);
+        assert_eq!(rows(&friends)[0].name, "Alice");
+    }
+
+    #[test]
+    fn what_can_be_added() {
+        let id = |n| Ok(AddTarget::Id(n));
+        // A friend code is the account id.
+        assert_eq!(parse_add(" 22202 "), id(76561197960287930));
+        assert_eq!(parse_add("76561197960287930"), id(76561197960287930));
+        for link in [
+            "https://steamcommunity.com/profiles/76561197960287930",
+            "steamcommunity.com/profiles/76561197960287930/",
+            "http://www.steamcommunity.com/profiles/76561197960287930/?l=czech",
+        ] {
+            assert_eq!(parse_add(link), id(76561197960287930), "{link}");
+        }
+        assert_eq!(
+            parse_add("https://steamcommunity.com/id/gabelogannewell/"),
+            Ok(AddTarget::CustomUrl("gabelogannewell".into()))
+        );
+        for bad in [
+            "",
+            "0",
+            "-5",
+            "abc",
+            "99999999999",        // too big for a friend code, not a SteamID
+            "103582791429521408", // a group
+            "https://steamcommunity.com/groups/x",
+            "https://steamcommunity.com/id/../../x",
+            "https://steamcommunity.com/profiles/abc",
+            "https://example.com/profiles/76561197960287930",
+        ] {
+            assert!(parse_add(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

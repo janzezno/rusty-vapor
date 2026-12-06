@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced::widget::{column, container, image, pick_list, row, scrollable, text, tooltip};
+use iced::widget::{button, column, container, image, pick_list, row, scrollable, text, text_input, tooltip};
 use iced::{Element, Fill};
 use steam_core::friends::{FriendRow, FriendsView, Presence, Status};
 
@@ -11,7 +11,7 @@ use crate::Message;
 const WIDTH: f32 = 260.0;
 const AVATAR: f32 = 32.0;
 
-pub fn panel(view: &FriendsView) -> Element<'_, Message> {
+pub fn panel<'a>(view: &'a FriendsView, add_input: &'a str) -> Element<'a, Message> {
     let (name, avatar) = match &view.me {
         Some((name, avatar)) => (name.as_str(), avatar.as_deref()),
         None => ("", None),
@@ -29,7 +29,7 @@ pub fn panel(view: &FriendsView) -> Element<'_, Message> {
     .spacing(10)
     .align_y(iced::Center);
 
-    let body: Element<'_, Message> = if !view.online {
+    let body: Element<'a, Message> = if !view.online {
         text("Friends show while you're signed in to Steam.")
             .size(13)
             .style(text::secondary)
@@ -39,16 +39,54 @@ pub fn panel(view: &FriendsView) -> Element<'_, Message> {
             .size(13)
             .style(text::secondary)
             .into()
-    } else if view.friends.is_empty() {
-        text("No friends yet.").size(13).style(text::secondary).into()
     } else {
         let now = now();
+        let add = row![
+            text_input("Friend code or profile link", add_input)
+                .on_input(Message::AddFriendInput)
+                .on_submit(Message::AddFriend)
+                .size(13)
+                .padding(6),
+            button(text("Add").size(13))
+                .padding([6, 10])
+                .on_press_maybe((!add_input.trim().is_empty()).then_some(Message::AddFriend)),
+        ]
+        .spacing(6);
+        let mut top = column![add].spacing(6);
+        if let Some(notice) = &view.notice {
+            top = top.push(text(notice).size(12).style(text::secondary));
+        }
         let groups = [
             ("In game", Presence::InGame..=Presence::InGame),
             ("Online", Presence::Online..=Presence::Busy),
             ("Offline", Presence::Offline..=Presence::Offline),
         ];
         let mut list = column![].spacing(4);
+        if !view.requests.is_empty() {
+            list = list.push(group_title("Friend requests", view.requests.len()));
+            list = list.extend(view.requests.iter().map(|f| {
+                request_row(
+                    f,
+                    row![
+                        small_button("Accept", button::primary, Message::AcceptFriend(f.steamid)),
+                        small_button("Ignore", button::secondary, Message::DeclineFriend(f.steamid)),
+                    ]
+                    .spacing(6),
+                )
+            }));
+        }
+        if !view.sent.is_empty() {
+            list = list.push(group_title("Sent requests", view.sent.len()));
+            list = list.extend(view.sent.iter().map(|f| {
+                request_row(
+                    f,
+                    small_button("Cancel", button::secondary, Message::DeclineFriend(f.steamid)),
+                )
+            }));
+        }
+        if view.friends.is_empty() {
+            list = list.push(text("No friends yet.").size(13).style(text::secondary));
+        }
         for (title, presences) in groups {
             let members: Vec<&FriendRow> = view
                 .friends
@@ -58,19 +96,11 @@ pub fn panel(view: &FriendsView) -> Element<'_, Message> {
             if members.is_empty() {
                 continue;
             }
-            list = list.push(
-                container(
-                    text(format!("{title} ({})", members.len()))
-                        .size(12)
-                        .style(text::secondary),
-                )
-                .padding([8, 0]),
-            );
+            list = list.push(group_title(title, members.len()));
             list = list.extend(members.into_iter().map(|f| friend_row(f, now)));
         }
-        scrollable(list.padding(iced::Padding::default().right(12)))
-            .height(Fill)
-            .into()
+        let list = scrollable(list.padding(iced::Padding::default().right(12))).height(Fill);
+        column![top, list].spacing(8).into()
     };
 
     container(column![me, body].spacing(14))
@@ -79,6 +109,39 @@ pub fn panel(view: &FriendsView) -> Element<'_, Message> {
         .padding(16)
         .style(container::bordered_box)
         .into()
+}
+
+fn group_title<'a>(title: &str, count: usize) -> Element<'a, Message> {
+    container(text(format!("{title} ({count})")).size(12).style(text::secondary))
+        .padding([8, 0])
+        .into()
+}
+
+fn small_button<'a>(
+    label: &'a str,
+    style: fn(&iced::Theme, button::Status) -> button::Style,
+    message: Message,
+) -> Element<'a, Message> {
+    button(text(label).size(12))
+        .padding([2, 8])
+        .style(style)
+        .on_press(message)
+        .into()
+}
+
+/// A friend request: who, with its buttons under the name.
+fn request_row<'a>(friend: &'a FriendRow, actions: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    row![
+        avatar_image(friend.avatar.as_deref(), &friend.name),
+        column![
+            text(&friend.name).size(14).wrapping(text::Wrapping::None),
+            actions.into()
+        ]
+        .spacing(4),
+    ]
+    .spacing(10)
+    .align_y(iced::Center)
+    .into()
 }
 
 fn friend_row(friend: &FriendRow, now: u64) -> Element<'_, Message> {

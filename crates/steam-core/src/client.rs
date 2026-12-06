@@ -63,6 +63,12 @@ pub enum Command {
     },
     /// Change how the player shows to friends. Kept for next time.
     SetStatus(Status),
+    /// Send a friend request to a friend code, SteamID or profile link.
+    AddFriend(String),
+    /// Accept a friend request.
+    AcceptFriend(u64),
+    /// Ignore a friend request, or take back one the player sent.
+    DeclineFriend(u64),
 }
 
 /// What the client tells the UI.
@@ -572,7 +578,7 @@ impl Client {
                         self.tell_installs();
                     }
                 }
-                () = self.social.fetched() => {}
+                () = self.social.fetched(&online.conn) => {}
                 // Persona states come in bursts; the UI gets them together.
                 _ = friends_tick.tick(), if self.social.is_dirty() => self.tell_friends(),
             }
@@ -658,6 +664,19 @@ impl Client {
             Command::SetCompatTool { appid, tool } => {
                 self.games.set_compat_tool(appid, tool).await;
                 self.tell(Update::LaunchInfo(self.games.info()));
+                Changed::default()
+            }
+            Command::AddFriend(input) => {
+                self.social.add_friend(&input, conn);
+                self.tell_friends();
+                Changed::default()
+            }
+            Command::AcceptFriend(id) => {
+                self.social.accept(id, conn);
+                Changed::default()
+            }
+            Command::DeclineFriend(id) => {
+                self.social.decline(id, conn);
                 Changed::default()
             }
             Command::SetStatus(status) => {

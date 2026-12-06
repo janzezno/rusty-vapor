@@ -59,8 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   you gave them. Signing in shows you as Online. You can pick Away, Invisible
   or Offline instead, and the choice is kept for next time. Picking Offline
   signs in to Steam again without a status, as Steam keeps an online session
-  online. Avatars are
-  cached in `~/.cache/rusty-vapor/avatars`.
+  online. Avatars are cached in `~/.cache/rusty-vapor/avatars`.
+- Friend requests: requests you got show at the top of the friends panel with
+  Accept and Ignore, and those you sent with Cancel. "Add friend" takes a
+  friend code, a SteamID or a steamcommunity.com profile link.
 
 ### Changed
 

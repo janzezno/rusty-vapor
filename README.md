@@ -31,7 +31,8 @@ Early. Working today:
   game runs, Steam shows you as in-game and counts playtime.
 - A friends panel: who is in game (and what), online or offline, with avatars
   and your nicknames for them, and your own status (Online, Away, Invisible,
-  Offline). Chat and friend requests are coming.
+  Offline). Friend requests: accept, ignore, or add by friend code or profile
+  link. Chat is coming.
 
 Most games use the Steamworks API, which expects a running Steam client. On
 Linux (x86-64), rusty-vapor gives these games a stand-in of its own,
