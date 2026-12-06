@@ -11,11 +11,12 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::art::{AppArt, LogoPin, LogoPosition};
 use crate::launch::LaunchOption;
 use crate::library::{AppKind, OwnedApp};
 
 const MAGIC: &[u8; 4] = b"RVLC";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// What the cache knows about one account's library.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,6 +46,8 @@ pub struct CachedApp {
     pub linux_runtime: Option<String>,
     /// For DLC, the game it belongs to.
     pub parent: Option<u32>,
+    /// Where its pictures are on Steam's CDN.
+    pub art: AppArt,
 }
 
 impl LibraryCache {
@@ -64,6 +67,7 @@ impl LibraryCache {
                 launch: app.launch.clone(),
                 linux_runtime: app.linux_runtime.clone(),
                 parent: app.parent,
+                art: app.art.clone(),
             })
             .collect();
         apps.sort_by_cached_key(|a| (a.name.to_lowercase(), a.appid));
@@ -162,7 +166,9 @@ fn kind_from_u8(byte: u8) -> AppKind {
 //   u32:count { u32:appid u32:change_number u8:kind str:name
 //               u32:count { str:executable str:arguments str:workingdir
 //                           str:description str:kind str:oslist u8:arch }
-//               str:linux_runtime (empty for none) u32:parent (0 for none) }
+//               str:linux_runtime (empty for none) u32:parent (0 for none)
+//               str:cover str:hero str:logo str:icon (empty for none)
+//               u8:logo_pin u16:logo_width u16:logo_height }
 //   str = u32:len bytes (UTF-8)
 
 fn encode(cache: &LibraryCache) -> Vec<u8> {
@@ -204,6 +210,13 @@ fn encode(cache: &LibraryCache) -> Vec<u8> {
         }
         put_str(&mut out, app.linux_runtime.as_deref().unwrap_or_default());
         put(&mut out, app.parent.unwrap_or(0));
+        let art = &app.art;
+        for path in [&art.cover, &art.hero, &art.logo, &art.icon] {
+            put_str(&mut out, path.as_deref().unwrap_or_default());
+        }
+        out.push(art.logo_position.pin.to_u8());
+        out.extend_from_slice(&art.logo_position.width.to_le_bytes());
+        out.extend_from_slice(&art.logo_position.height.to_le_bytes());
     }
     out
 }
@@ -256,6 +269,20 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
         }
         let linux_runtime = Some(r.string()?).filter(|s| !s.is_empty());
         let parent = Some(r.u32()?).filter(|&p| p != 0);
+        let mut path = || Some(Some(r.string()?).filter(|s| !s.is_empty()));
+        let (cover, hero, logo, icon) = (path()?, path()?, path()?, path()?);
+        let logo_position = LogoPosition {
+            pin: LogoPin::from_u8(r.take(1)?[0]),
+            width: r.u16()?,
+            height: r.u16()?,
+        };
+        let art = AppArt {
+            cover,
+            hero,
+            logo,
+            icon,
+            logo_position,
+        };
         apps.insert(
             id,
             CachedApp {
@@ -265,6 +292,7 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
                 launch,
                 linux_runtime,
                 parent,
+                art,
             },
         );
     }
@@ -286,6 +314,10 @@ impl<'a> Reader<'a> {
         let (head, rest) = self.0.split_at(n);
         self.0 = rest;
         Some(head)
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
     }
 
     fn u32(&mut self) -> Option<u32> {
@@ -350,6 +382,17 @@ mod tests {
                         ],
                         linux_runtime: Some("SteamLinuxRuntime_sniper".into()),
                         parent: None,
+                        art: AppArt {
+                            cover: Some("480bd879/library_600x900.jpg".into()),
+                            hero: Some("library_hero.jpg".into()),
+                            logo: None,
+                            icon: Some("823158b3".into()),
+                            logo_position: LogoPosition {
+                                pin: LogoPin::BottomCenter,
+                                width: 691,
+                                height: 1000,
+                            },
+                        },
                     },
                 ),
                 (
@@ -361,6 +404,7 @@ mod tests {
                         launch: vec![],
                         linux_runtime: None,
                         parent: Some(10),
+                        art: AppArt::default(),
                     },
                 ),
             ]),

@@ -11,13 +11,14 @@ mod shell;
 mod theme;
 mod ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use iced::futures::SinkExt;
 use iced::widget::{column, container, operation, qr_code, row, scrollable, text};
 use iced::{Element, Fill, Size, Subscription, Task};
 use shell::{Account, DownloadSummary, Page};
+use steam_core::art::{ArtIndex, ArtKind};
 use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::InstallState;
@@ -128,6 +129,10 @@ struct App {
     confirm_uninstall: Option<u32>,
     /// The library row under the pointer.
     hovered: Option<u32>,
+    /// Pictures on disk.
+    art: Arc<ArtIndex>,
+    /// Pictures already asked for, so each is asked for once.
+    art_requested: HashSet<(u32, ArtKind)>,
     page: Page,
 
     friends: Arc<FriendsView>,
@@ -160,6 +165,8 @@ impl App {
             launch_info: Arc::default(),
             confirm_uninstall: None,
             hovered: None,
+            art: Arc::default(),
+            art_requested: HashSet::new(),
             page: Page::Library,
             friends: Arc::default(),
             show_friends: true,
@@ -218,6 +225,7 @@ impl App {
             Message::Scrolled(viewport) => {
                 self.scroll_y = viewport.absolute_offset().y;
                 self.viewport_height = viewport.bounds().height;
+                self.want_art();
             }
             Message::Install(appid) => self.send(Command::Install(appid)),
             Message::Pause(appid) => self.send(Command::Pause(appid)),
@@ -334,11 +342,13 @@ impl App {
                 if first {
                     return self.scroll_to_top();
                 }
+                self.want_art();
             }
             Update::Installs(installs) => self.installs = installs,
             Update::Games(games) => self.games = games,
             Update::LaunchInfo(info) => self.launch_info = info,
             Update::Friends(friends) => self.friends = friends,
+            Update::Art(art) => self.art = art,
             Update::Disconnected(text) => self.banner = Some(text),
         }
         Task::none()
@@ -367,6 +377,7 @@ impl App {
 
     fn scroll_to_top(&mut self) -> Task<Message> {
         self.scroll_y = 0.0;
+        self.want_art();
         operation::snap_to(library::list_id(), scrollable::RelativeOffset::START)
     }
 

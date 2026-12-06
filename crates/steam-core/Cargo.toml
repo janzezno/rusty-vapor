@@ -13,6 +13,8 @@ publish.workspace = true
 [dependencies]
 game-ipc = { version = "0.1.0", path = "../game-ipc" }
 getrandom = "0.4.3"
+# Shrinks artwork before it is cached: JPEG covers and heroes, PNG logos.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 prost = "0.14.6"
 steam-auth = { version = "0.1.0", path = "../steam-auth" }
 steam-content = { version = "0.1.0", path = "../steam-content" }

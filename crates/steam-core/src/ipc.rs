@@ -386,6 +386,7 @@ mod tests {
             launch: vec![],
             linux_runtime: None,
             parent,
+            art: Default::default(),
         }
     }
 

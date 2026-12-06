@@ -3,6 +3,7 @@
 //! The UI talks to a background [`client`] task: it sends [`Command`]s and
 //! receives [`Update`]s. Nothing here depends on the UI toolkit.
 
+pub mod art;
 pub mod avatars;
 pub mod cache;
 pub mod chat;
