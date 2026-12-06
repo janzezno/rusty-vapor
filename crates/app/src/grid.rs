@@ -296,11 +296,9 @@ fn action<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
             icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
         ]),
         Some(InstallState::Downloading { done, total, rate }) => {
-            let percent = *done as f64 * 100.0 / (*total).max(1) as f64;
+            let percent = crate::library::percent(*done, *total);
             column![
-                progress_bar(0.0..=100.0, percent as f32)
-                    .girth(5)
-                    .style(theme::progress),
+                progress_bar(0.0..=100.0, percent).girth(5).style(theme::progress),
                 line(vec![
                     note(format!("{percent:.0}% · {}/s", human_size(*rate)))
                         .width(Fill)

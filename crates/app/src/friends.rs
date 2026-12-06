@@ -7,7 +7,7 @@ use iced::{Center, Element, Fill};
 use steam_core::chat::{ChatMessage, History, Sending};
 use steam_core::friends::{ChatView, FriendRow, FriendsView, Presence, Status};
 
-use crate::ui::{avatar, caps, icon, icon_button, presence_color};
+use crate::ui::{avatar, caps, count_badge, icon, icon_button, one_line, presence_color};
 use crate::{Message, icons, theme};
 
 const WIDTH: f32 = 290.0;
@@ -23,17 +23,22 @@ pub fn chat_input_id() -> Id {
     Id::new("chat-input")
 }
 
+/// How wide the panel is drawn for `view`.
+pub fn width(view: &FriendsView) -> f32 {
+    if chat_shown(view) { CHAT_WIDTH } else { WIDTH }
+}
+
+fn chat_shown(view: &FriendsView) -> bool {
+    view.chat.is_some() && view.online && view.status != Status::Offline
+}
+
 pub fn panel<'a>(
     view: &'a FriendsView,
     add_input: &'a str,
     chat_input: &'a str,
     requests_open: bool,
 ) -> Element<'a, Message> {
-    if let Some(chat) = view
-        .chat
-        .as_ref()
-        .filter(|_| view.online && view.status != Status::Offline)
-    {
+    if let Some(chat) = view.chat.as_ref().filter(|_| chat_shown(view)) {
         return frame(chat_view(chat, chat_input), CHAT_WIDTH);
     }
     let title = text("Friends").size(theme::SECTION).font(theme::BOLD);
@@ -165,7 +170,7 @@ fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable
 }
 
 fn group_title<'a>(title: &str, count: usize, color: iced::Color) -> Element<'a, Message> {
-    container(caps(&format!("{title} — {count}")).style(theme::colored(color)))
+    container(caps(&format!("{title} · {count}")).style(theme::colored(color)))
         .padding(iced::Padding {
             top: 12.0,
             bottom: 4.0,
@@ -202,15 +207,10 @@ fn requests_summary(requests: &[FriendRow], open: bool) -> Element<'_, Message> 
         faces,
         column![
             text("Friend requests").size(14).font(theme::SEMIBOLD),
-            text(names.join(", "))
-                .size(12)
-                .style(theme::muted)
-                .wrapping(text::Wrapping::None),
+            one_line(text(names.join(", ")).size(12).style(theme::muted)),
         ]
         .width(Fill),
-        container(text(requests.len()).size(theme::CAPS).font(theme::SEMIBOLD))
-            .padding([1, 7])
-            .style(theme::dot(theme::ACCENT)),
+        count_badge(requests.len()),
         icon(
             if open {
                 icons::CHEVRON_DOWN
@@ -237,13 +237,11 @@ fn request_row<'a>(friend: &'a FriendRow, actions: impl Into<Element<'a, Message
         row![
             avatar(friend.avatar.as_deref(), &friend.name, AVATAR, None, false),
             column![
-                text(&friend.name)
-                    .size(14)
-                    .font(theme::MEDIUM)
-                    .wrapping(text::Wrapping::None),
+                one_line(text(&friend.name).size(14).font(theme::MEDIUM)),
                 actions.into()
             ]
-            .spacing(4),
+            .spacing(4)
+            .width(Fill),
         ]
         .spacing(10)
         .align_y(Center),
@@ -310,21 +308,13 @@ fn friend_row(friend: &FriendRow, now: u64) -> Element<'_, Message> {
     .spacing(10)
     .align_y(Center);
     if friend.unread > 0 {
-        line = line.push(unread_badge(friend.unread));
+        line = line.push(count_badge(friend.unread as usize));
     }
     button(line)
         .padding([5, 6])
         .width(Fill)
         .style(theme::list_row)
         .on_press(Message::OpenChat(Some(friend.steamid)))
-        .into()
-}
-
-/// The number of unread messages, in a small pill.
-fn unread_badge<'a>(count: u32) -> Element<'a, Message> {
-    container(text(count).size(theme::CAPS).font(theme::SEMIBOLD))
-        .padding([1, 7])
-        .style(theme::dot(theme::ACCENT))
         .into()
 }
 
@@ -373,14 +363,17 @@ fn chat_view<'a>(chat: &'a ChatView, input: &'a str) -> Element<'a, Message> {
         .height(Fill)
         .style(thin_scrollbar);
 
-    // The line stays, empty, so the field doesn't jump when it shows.
-    let typing = text(if chat.typing {
-        format!("{} is typing…", friend.name)
-    } else {
-        String::new()
-    })
-    .size(12)
-    .style(theme::muted);
+    // The line stays, empty, so the field doesn't jump when it shows, and
+    // keeps to one line however long the name is.
+    let typing = one_line(
+        text(if chat.typing {
+            format!("{} is typing…", friend.name)
+        } else {
+            String::new()
+        })
+        .size(12)
+        .style(theme::muted),
+    );
 
     let can_send = !input.trim().is_empty();
     let compose = row![

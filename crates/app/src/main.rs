@@ -65,6 +65,8 @@ enum Message {
     CancelLogin,
     Logout,
     FilterChanged(String),
+    /// Empty the search and show everything, from the "nothing matches" note.
+    ClearFilters,
     ShowAllChanged(bool),
     SetShow(library::Show),
     SetSort(library::Sort),
@@ -95,6 +97,8 @@ enum Message {
     ChatInput(String),
     SendChat,
     WindowFocused(bool),
+    /// The window's new width, for pages that change layout when narrow.
+    WindowResized(f32),
 }
 
 enum Screen {
@@ -136,6 +140,7 @@ struct App {
     scroll_y: f32,
     viewport_height: f32,
     viewport_width: f32,
+    window_width: f32,
 
     installs: Arc<HashMap<u32, InstallState>>,
     games: Arc<HashMap<u32, GameState>>,
@@ -182,6 +187,7 @@ impl App {
             scroll_y: 0.0,
             viewport_height: 600.0,
             viewport_width: 800.0,
+            window_width: 1280.0,
             installs: Arc::default(),
             games: Arc::default(),
             launch_info: Arc::default(),
@@ -239,6 +245,11 @@ impl App {
             }
             Message::FilterChanged(filter) => {
                 self.filter = filter;
+                return self.refilter();
+            }
+            Message::ClearFilters => {
+                self.filter.clear();
+                self.show = library::Show::All;
                 return self.refilter();
             }
             Message::ShowAllChanged(show_all) => {
@@ -304,8 +315,9 @@ impl App {
             Message::SetStatus(status) => self.send(Command::SetStatus(status)),
             Message::AddFriendInput(input) => self.add_friend = input,
             Message::AddFriend => {
-                if !self.add_friend.trim().is_empty() {
-                    self.send(Command::AddFriend(self.add_friend.clone()));
+                let input = self.add_friend.trim();
+                if !input.is_empty() {
+                    self.send(Command::AddFriend(input.to_owned()));
                 }
             }
             Message::AcceptFriend(id) => self.send(Command::AcceptFriend(id)),
@@ -337,6 +349,7 @@ impl App {
                 }
             }
             Message::WindowFocused(focused) => self.send(Command::WindowFocused(focused)),
+            Message::WindowResized(width) => self.window_width = width,
         }
         Task::none()
     }
@@ -427,7 +440,7 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([Subscription::run(client_worker), iced::event::listen_with(focus_event)])
+        Subscription::batch([Subscription::run(client_worker), iced::event::listen_with(window_event)])
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -512,6 +525,16 @@ impl App {
         .into()
     }
 
+    /// How wide the page between the rail and the friends panel is.
+    pub(crate) fn page_width(&self) -> f32 {
+        let friends = if self.show_friends {
+            friends::width(&self.friends)
+        } else {
+            0.0
+        };
+        self.window_width - shell::RAIL_WIDTH - friends
+    }
+
     /// Asks for the pictures not on disk and not asked for yet.
     fn want_these(&mut self, ids: impl IntoIterator<Item = (u32, ArtKind)>) {
         let wanted: Vec<_> = ids
@@ -546,11 +569,14 @@ impl App {
     }
 }
 
-/// Whether the window gained or lost focus, for chat notifications.
-fn focus_event(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
+/// Whether the window gained or lost focus, for chat notifications, and
+/// its size when it changes.
+fn window_event(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused(true)),
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowFocused(false)),
+        iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowResized(size.width)),
+        iced::Event::Window(iced::window::Event::Opened { size, .. }) => Some(Message::WindowResized(size.width)),
         _ => None,
     }
 }

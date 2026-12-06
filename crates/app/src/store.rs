@@ -1,12 +1,11 @@
 //! The store page: only a frame for now. It makes no network calls.
 
 use iced::widget::{column, container, row, scrollable, space, text};
-use iced::{Center, Element, Fill};
+use iced::{Center, Element, Fill, FillPortion};
 
-use crate::ui::{caps, icon, page_title, soon};
+use crate::ui::{caps, icon, page_title};
 use crate::{Message, icons, theme};
 
-const CAPSULE_WIDTH: f32 = 184.0;
 const CAPSULE_HEIGHT: f32 = 86.0;
 
 pub fn view<'a>() -> Element<'a, Message> {
@@ -21,7 +20,6 @@ pub fn view<'a>() -> Element<'a, Message> {
             ]
             .spacing(2)
             .width(Fill),
-            soon(),
         ]
         .spacing(14)
         .align_y(Center),
@@ -78,21 +76,21 @@ pub fn view<'a>() -> Element<'a, Message> {
     .into()
 }
 
-/// A caps title over a row of grey capsules.
+/// A caps title over a row of grey capsules. The four share the width, so
+/// the row stays one row at any page width.
 fn shelf<'a>(title: &str) -> Element<'a, Message> {
+    let bar = || container(space()).height(10).style(theme::placeholder);
     let capsule = || {
         column![
             container(space())
-                .width(CAPSULE_WIDTH)
+                .width(Fill)
                 .height(CAPSULE_HEIGHT)
                 .style(theme::placeholder),
-            container(space())
-                .width(CAPSULE_WIDTH * 0.7)
-                .height(10)
-                .style(theme::placeholder),
-            container(space()).width(48).height(10).style(theme::placeholder),
+            row![bar().width(FillPortion(7)), space().width(FillPortion(3))],
+            bar().width(48),
         ]
         .spacing(8)
+        .width(Fill)
         .into()
     };
     column![caps(title), row((0..4).map(|_| capsule())).spacing(16)]

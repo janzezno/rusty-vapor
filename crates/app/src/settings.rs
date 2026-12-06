@@ -24,7 +24,12 @@ impl App {
                 setting(
                     "Library folder",
                     "Where games are installed. rusty-vapor never writes into the official client's folders.",
-                    text(folder).size(theme::META).font(theme::MEDIUM).into(),
+                    // A path has no spaces to break at, so it breaks anywhere.
+                    text(folder)
+                        .size(theme::META)
+                        .font(theme::MEDIUM)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .into(),
                 ),
                 setting(
                     "More folders",
@@ -52,7 +57,9 @@ impl App {
             .into()
         } else {
             column(info.compat_tools.iter().enumerate().map(|(i, tool)| {
-                let mut line = row![text(tool).size(theme::META)].spacing(8).align_y(Center);
+                let mut line = row![text(tool).size(theme::META).wrapping(text::Wrapping::WordOrGlyph)]
+                    .spacing(8)
+                    .align_y(Center);
                 if i == 0 {
                     line = line.push(tag("Default", theme::ACCENT_HOVER));
                 }
@@ -140,7 +147,9 @@ impl App {
             soon(),
         ]
         .spacing(10)
-        .align_y(Center);
+        .align_y(Center)
+        .wrap()
+        .vertical_spacing(8);
         let appearance = section(
             icons::SPARKLES,
             "Appearance",
@@ -163,7 +172,10 @@ impl App {
                 "Signed in as",
                 "The Steam account this computer is signed in to.",
                 row![
-                    text(name).size(theme::META).font(theme::MEDIUM),
+                    text(name)
+                        .size(theme::META)
+                        .font(theme::MEDIUM)
+                        .wrapping(text::Wrapping::WordOrGlyph),
                     button(icon_label(icons::LOG_OUT, "Sign out", 13))
                         .padding([5, 12])
                         .style(theme::quiet)
@@ -171,6 +183,8 @@ impl App {
                 ]
                 .spacing(14)
                 .align_y(Center)
+                .wrap()
+                .vertical_spacing(8)
                 .into(),
             )],
         );
@@ -221,6 +235,6 @@ fn setting<'a>(label: &'a str, blurb: &'a str, value: Element<'a, Message>) -> E
         container(value).width(iced::FillPortion(1)),
     ]
     .spacing(24)
-    .align_y(Center)
+    .align_y(iced::Top)
     .into()
 }

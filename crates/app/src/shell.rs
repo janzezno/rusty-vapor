@@ -8,10 +8,10 @@ use iced::{Center, Element, Fill};
 use steam_core::friends::Status;
 use steam_core::installer::InstallState;
 
-use crate::ui::{avatar, icon, icon_button, status_color};
+use crate::ui::{avatar, count_badge, hint, icon, icon_button, one_line, status_color};
 use crate::{Message, icons, theme};
 
-const RAIL_WIDTH: f32 = 208.0;
+pub const RAIL_WIDTH: f32 = 208.0;
 
 /// The pages the nav rail switches between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +41,7 @@ pub fn rail<'a>(current: Page, account: Account<'a>, downloads: usize) -> Elemen
             .spacing(12)
             .align_y(Center);
         if let Some(count) = badge.filter(|&n| n > 0) {
-            line = line.push(space().width(Fill)).push(
-                container(text(count).size(theme::CAPS).font(theme::SEMIBOLD))
-                    .padding([1, 7])
-                    .style(theme::dot(theme::ACCENT)),
-            );
+            line = line.push(space().width(Fill)).push(count_badge(count));
         }
         button(line)
             .width(Fill)
@@ -72,10 +68,10 @@ pub fn rail<'a>(current: Page, account: Account<'a>, downloads: usize) -> Elemen
             false
         ),
         column![
-            text(account.name)
-                .size(14)
-                .font(theme::SEMIBOLD)
-                .wrapping(text::Wrapping::None),
+            hint(
+                one_line(text(account.name).size(14).font(theme::SEMIBOLD)),
+                account.name
+            ),
             pick_list(Status::ALL, Some(account.status), Message::SetStatus)
                 .text_size(12)
                 .padding([2, 8])
@@ -111,14 +107,11 @@ pub struct DownloadSummary<'a> {
 pub fn status_bar<'a>(downloads: DownloadSummary<'a>, unread: u32, friends_open: bool) -> Element<'a, Message> {
     let summary: Element<'a, Message> = match downloads.active {
         Some((name, InstallState::Downloading { done, total, rate })) => {
-            let percent = *done as f64 * 100.0 / (*total).max(1) as f64;
+            let percent = crate::library::percent(*done, *total);
             row![
                 icon(icons::DOWNLOAD, 15).style(theme::colored(theme::ACCENT_HOVER)),
-                text(name)
-                    .size(theme::META)
-                    .font(theme::MEDIUM)
-                    .wrapping(text::Wrapping::None),
-                progress_bar(0.0..=100.0, percent as f32)
+                container(one_line(text(name).size(theme::META).font(theme::MEDIUM))).max_width(260),
+                progress_bar(0.0..=100.0, percent)
                     .length(140)
                     .girth(4)
                     .style(theme::progress),
@@ -132,7 +125,10 @@ pub fn status_bar<'a>(downloads: DownloadSummary<'a>, unread: u32, friends_open:
         }
         Some((name, _)) => row![
             icon(icons::LOADER, 15).style(theme::muted),
-            text(format!("Preparing {name}…")).size(theme::META).style(theme::muted),
+            container(one_line(
+                text(format!("Preparing {name}…")).size(theme::META).style(theme::muted)
+            ))
+            .max_width(320),
         ]
         .spacing(10)
         .align_y(Center)
@@ -161,11 +157,7 @@ pub fn status_bar<'a>(downloads: DownloadSummary<'a>, unread: u32, friends_open:
     .spacing(8)
     .align_y(Center);
     if unread > 0 {
-        friends = friends.push(
-            container(text(unread).size(theme::CAPS).font(theme::SEMIBOLD))
-                .padding([1, 7])
-                .style(theme::dot(theme::ACCENT)),
-        );
+        friends = friends.push(count_badge(unread as usize));
     }
     let friends = button(friends)
         .padding([6, 10])

@@ -14,7 +14,7 @@ use steam_core::installer::InstallState;
 use steam_core::launch::{self, LaunchOption};
 use steam_core::{AppKind, OwnedApp};
 
-use crate::ui::{caps, hint, icon, icon_button, icon_label, page_title, seeded_color, tag};
+use crate::ui::{caps, hint, icon, icon_button, icon_label, one_line, page_title, seeded_color, tag};
 use crate::{App, Message, icons, theme};
 
 /// Fixed height of a library row, so only visible rows need to be built.
@@ -97,10 +97,16 @@ impl App {
     pub(crate) fn library_view(&self) -> Element<'_, Message> {
         let apps = self.library.as_deref().map(Vec::as_slice).unwrap_or_default();
 
-        let what = if self.show_all { "items" } else { "games" };
+        let count = self.visible.len();
+        let what = match (self.show_all, count) {
+            (true, 1) => "item",
+            (true, _) => "items",
+            (false, 1) => "game",
+            (false, _) => "games",
+        };
         let mut header = row![page_title("Library", None), space().width(Fill)].align_y(Center);
         if self.view == View::List {
-            header = header.push(caps(&format!("{} {what}", self.visible.len())));
+            header = header.push(caps(&format!("{count} {what}")));
         }
 
         let view_button = |code: char, tip: &'static str, view: View| {
@@ -135,7 +141,7 @@ impl App {
         .spacing(8)
         .align_y(Center);
 
-        let mut chips = row![].spacing(8).align_y(Center);
+        let mut chips = row![].spacing(8).align_y(Center).width(Fill);
         for (show, label) in Show::ALL {
             chips = chips.push(
                 button(text(label).size(theme::META).font(theme::MEDIUM))
@@ -150,22 +156,51 @@ impl App {
                 .style(theme::chip(self.show_all))
                 .on_press(Message::ShowAllChanged(!self.show_all)),
         );
+        // On a narrow page the chips go on to a second line instead of off the edge.
+        let chips = chips.wrap().vertical_spacing(8);
 
         let body: Element<'_, Message> = if self.visible.is_empty() {
-            center(
-                column![
-                    icon(icons::GAMEPAD, 40).style(theme::faint),
-                    text(if apps.is_empty() {
-                        "This account owns no games yet."
-                    } else {
-                        "Nothing matches."
-                    })
-                    .style(theme::muted),
-                ]
+            let mut empty = column![icon(icons::GAMEPAD, 40).style(theme::faint)]
                 .spacing(12)
-                .align_x(Center),
-            )
-            .into()
+                .align_x(Center);
+            if apps.is_empty() {
+                empty = empty.push(text("This account owns no games yet.").style(theme::muted));
+            } else {
+                let why = if self.filter.trim().is_empty() {
+                    match self.show {
+                        Show::Installed => "Nothing is installed yet.".to_owned(),
+                        Show::NotInstalled => "Everything you own is installed.".to_owned(),
+                        Show::All => "No games match these filters.".to_owned(),
+                    }
+                } else {
+                    format!(
+                        "Nothing in your library matches \u{201c}{}\u{201d}.",
+                        self.filter.trim()
+                    )
+                };
+                empty = empty
+                    .push(
+                        text(why)
+                            .style(theme::muted)
+                            .align_x(Center)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
+                    .push(
+                        button(icon_label(
+                            icons::X,
+                            if self.filter.trim().is_empty() {
+                                "Show all games"
+                            } else {
+                                "Clear search"
+                            },
+                            13,
+                        ))
+                        .padding([6, 14])
+                        .style(theme::quiet)
+                        .on_press(Message::ClearFilters),
+                    );
+            }
+            center(container(empty).max_width(420)).into()
         } else if self.view == View::Grid {
             self.grid(apps)
         } else {
@@ -384,12 +419,7 @@ fn app_icon<'a>(app: &'a OwnedApp, art: &ArtIndex) -> Element<'a, Message> {
 /// colour picked from its app id.
 fn letter_tile(app: &OwnedApp) -> Element<'_, Message> {
     let color = seeded_color(u64::from(app.appid));
-    let letter = app
-        .name
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_default();
+    let letter = crate::ui::initial(&app.name);
     container(text(letter).size(14).font(theme::BOLD))
         .center(TILE)
         .style(move |_| container::Style {
@@ -407,6 +437,12 @@ pub(crate) fn small<'a>(content: impl Into<Element<'a, Message>>, message: Messa
 
 pub(crate) fn note<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(12).style(theme::muted)
+}
+
+/// Why a download stopped, kept to one short line so the row keeps its
+/// height; the whole reason shows on hover.
+fn reason_line<'a>(line: text::Text<'a>, reason: &'a str) -> Element<'a, Message> {
+    hint(container(one_line(line)).max_width(220), reason)
 }
 
 /// The install state and buttons at the end of a library row.
@@ -441,9 +477,9 @@ fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, 
             icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
         ]),
         Some(InstallState::Downloading { done, total, rate }) => {
-            let percent = *done as f64 * 100.0 / (*total).max(1) as f64;
+            let percent = crate::library::percent(*done, *total);
             line(vec![
-                progress_bar(0.0..=100.0, percent as f32)
+                progress_bar(0.0..=100.0, percent)
                     .length(120)
                     .girth(6)
                     .style(theme::progress)
@@ -455,17 +491,17 @@ fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, 
             ])
         }
         Some(InstallState::Paused(reason)) => line(vec![
-            note(reason.as_str()).into(),
+            reason_line(note(reason.as_str()), reason),
             small(icon_label(icons::DOWNLOAD, "Resume", 13), Message::Install(id))
                 .style(theme::primary)
                 .into(),
             icon_button(icons::TRASH, "Uninstall", Some(Message::AskUninstall(Some(id)))),
         ]),
         Some(InstallState::Failed(reason)) => line(vec![
-            text(reason.as_str())
-                .size(12)
-                .style(theme::colored(theme::DANGER))
-                .into(),
+            reason_line(
+                text(reason.as_str()).size(12).style(theme::colored(theme::DANGER)),
+                reason,
+            ),
             small(icon_label(icons::REFRESH, "Retry", 13), Message::Install(id))
                 .style(theme::primary)
                 .into(),
@@ -499,7 +535,7 @@ fn game_controls<'a>(
             r = r.push(hint(
                 row![
                     icon(icons::ALERT, 13).style(theme::colored(theme::DANGER)),
-                    text(short).size(12).style(theme::colored(theme::DANGER)),
+                    container(one_line(text(short).size(12).style(theme::colored(theme::DANGER)))).max_width(200),
                 ]
                 .spacing(6)
                 .align_y(Center),
@@ -586,8 +622,17 @@ impl std::fmt::Display for Choice {
     }
 }
 
+/// How far a download is, from 0 to 100. Rounded down, so "100%" only
+/// shows once every byte is there, and never past 100 if the totals disagree.
+pub fn percent(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    (done.min(total) as f64 * 100.0 / total as f64).floor() as f32
+}
+
 pub fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;
     while value >= 1000.0 && unit < UNITS.len() - 1 {
@@ -598,5 +643,26 @@ pub fn human_size(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{human_size, percent};
+
+    #[test]
+    fn sizes_pick_a_unit() {
+        assert_eq!(human_size(999), "999 B");
+        assert_eq!(human_size(1_500), "1.5 KB");
+        assert_eq!(human_size(45_200_000_000), "45.2 GB");
+        assert_eq!(human_size(2_300_000_000_000), "2.3 TB");
+    }
+
+    #[test]
+    fn percent_stays_in_range() {
+        assert_eq!(percent(0, 0), 0.0);
+        assert_eq!(percent(999, 1000), 99.0);
+        assert_eq!(percent(1000, 1000), 100.0);
+        assert_eq!(percent(1500, 1000), 100.0);
     }
 }

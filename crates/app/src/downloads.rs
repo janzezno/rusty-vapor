@@ -56,9 +56,10 @@ impl App {
         let paused = self.installs_where(|s| matches!(s, InstallState::Paused(_)));
         let failed = self.installs_where(|s| matches!(s, InstallState::Failed(_)));
 
+        let nothing = active.is_empty() && queued.is_empty() && paused.is_empty() && failed.is_empty();
         let mut page = column![page_title(
             "Downloads",
-            Some(match (active.len(), queued.len()) {
+            (!nothing).then(|| match (active.len(), queued.len()) {
                 (0, 0) => "Nothing is downloading".to_owned(),
                 (_, 0) => "Downloading now".to_owned(),
                 (_, n) => format!("Downloading now · {n} waiting"),
@@ -69,7 +70,7 @@ impl App {
         for &(appid, state) in &active {
             page = page.push(self.active_card(appid, state));
         }
-        if active.is_empty() && queued.is_empty() && paused.is_empty() && failed.is_empty() {
+        if nothing {
             page = page.push(
                 container(
                     column![
@@ -145,7 +146,7 @@ impl App {
 
         let (percent, line): (f32, String) = match state {
             InstallState::Downloading { done, total, rate } => {
-                let percent = *done as f64 * 100.0 / (*total).max(1) as f64;
+                let percent = crate::library::percent(*done, *total);
                 let left = total.saturating_sub(*done);
                 let eta = if *rate > 0 {
                     format!(" · {} left", duration(left / rate))
@@ -153,7 +154,7 @@ impl App {
                     String::new()
                 };
                 (
-                    percent as f32,
+                    percent,
                     format!(
                         "{} of {} · {}/s{eta}",
                         human_size(*done),
@@ -282,12 +283,15 @@ impl App {
     }
 }
 
-/// "3 h 05 min", "12 min", "40 s".
+/// "2 d 4 h", "3 h 05 min", "12 min", "40 s". A crawling download would
+/// promise years; past a month it only says that it will take a long time.
 fn duration(seconds: u64) -> String {
     match seconds {
         0..=59 => format!("{seconds} s"),
         60..=3599 => format!("{} min", seconds / 60),
-        _ => format!("{} h {:02} min", seconds / 3600, seconds % 3600 / 60),
+        3600..=86_399 => format!("{} h {:02} min", seconds / 3600, seconds % 3600 / 60),
+        86_400..=2_591_999 => format!("{} d {} h", seconds / 86_400, seconds % 86_400 / 3600),
+        _ => "more than a month".to_owned(),
     }
 }
 
@@ -308,5 +312,7 @@ mod tests {
         assert_eq!(duration(40), "40 s");
         assert_eq!(duration(720), "12 min");
         assert_eq!(duration(11_100), "3 h 05 min");
+        assert_eq!(duration(187_200), "2 d 4 h");
+        assert_eq!(duration(u64::MAX), "more than a month");
     }
 }

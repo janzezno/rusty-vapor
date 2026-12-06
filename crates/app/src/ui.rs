@@ -66,6 +66,39 @@ pub fn tag<'a>(label: &'a str, color: Color) -> Element<'a, Message> {
         .into()
 }
 
+/// A count in a purple pill, for unread messages and waiting downloads.
+/// Past 99 it says "99+", so the pill keeps its size.
+pub fn count_badge<'a>(count: usize) -> Element<'a, Message> {
+    let label = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    container(text(label).size(theme::CAPS).font(theme::SEMIBOLD))
+        .padding([1, 7])
+        .style(theme::dot(theme::ACCENT))
+        .into()
+}
+
+/// Text kept to one line and cut at the edge of the space it gets, for
+/// names that can be any length. iced draws no ellipsis, so put the full
+/// text in a tooltip where it matters.
+pub fn one_line<'a>(content: Text<'a>) -> Element<'a, Message> {
+    container(content.wrapping(text::Wrapping::None))
+        .width(Fill)
+        .clip(true)
+        .into()
+}
+
+/// The letter on an avatar or icon stand-in: the first letter or digit of
+/// the name, so "[TAG] Name" gets "T" rather than "[".
+pub fn initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default()
+}
+
 /// The "Coming later" pill on placeholders.
 pub fn soon<'a>() -> Element<'a, Message> {
     tag("Coming later", theme::MUTED)
@@ -132,11 +165,7 @@ pub fn avatar<'a>(path: Option<&Path>, name: &str, size: f32, dot: Option<Color>
             .opacity(if dim { 0.45_f32 } else { 1.0 })
             .into(),
         None => {
-            let letter = name
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default();
+            let letter = initial(name);
             let color = seeded_color(
                 name.bytes()
                     .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))),
@@ -200,6 +229,14 @@ mod tests {
         assert!((red.r - 1.0).abs() < 1e-5 && red.g.abs() < 1e-5 && red.b.abs() < 1e-5);
         let blue = hsl(240.0, 1.0, 0.5);
         assert!(blue.r.abs() < 1e-5 && blue.g.abs() < 1e-5 && (blue.b - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn initials_skip_punctuation() {
+        assert_eq!(initial("[TAG] name"), "T");
+        assert_eq!(initial("élan"), "É");
+        assert_eq!(initial("—"), "");
+        assert_eq!(initial(""), "");
     }
 
     #[test]

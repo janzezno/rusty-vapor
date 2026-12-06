@@ -11,11 +11,16 @@ use steam_core::{AppKind, OwnedApp};
 
 use crate::library::{Choice, human_size, note, small};
 use crate::shell::Page;
-use crate::ui::{avatar, caps, icon_button, icon_label, placeholder, presence_color, seeded_color};
+use crate::ui::{avatar, caps, hint, icon_button, icon_label, placeholder, presence_color, seeded_color};
 use crate::{App, Message, icons, theme};
 
 const HERO_HEIGHT: f32 = 280.0;
 const SIDE_WIDTH: f32 = 300.0;
+/// Below this page width the side column moves under the main one, so
+/// neither is squeezed.
+const STACK_BELOW: f32 = 820.0;
+/// Width of the big Play/Install button, and of the reason under it.
+const ACTION_WIDTH: f32 = 170.0;
 
 impl App {
     pub(crate) fn game_view(&self, appid: u32) -> Element<'_, Message> {
@@ -39,13 +44,13 @@ impl App {
             .into();
         };
 
-        let body = row![
-            column![self.manage(app), news(), screenshots()].spacing(16).width(Fill),
-            column![self.friends_playing(appid), achievements()]
-                .spacing(16)
-                .width(SIDE_WIDTH),
-        ]
-        .spacing(24);
+        let main = column![self.manage(app), news(), screenshots()].spacing(16).width(Fill);
+        let side = column![self.friends_playing(appid), achievements()].spacing(16);
+        let body: Element<'_, Message> = if self.page_width() < STACK_BELOW {
+            column![main, side.width(Fill)].spacing(16).into()
+        } else {
+            row![main, side.width(SIDE_WIDTH)].spacing(24).into()
+        };
 
         scrollable(
             column![
@@ -124,6 +129,8 @@ impl App {
         let fact = |label: &str, value: String| {
             column![caps(label), text(value).size(theme::BODY_SIZE).font(theme::MEDIUM)].spacing(4)
         };
+        // The facts take what room is left and wrap on to more lines on a
+        // narrow page instead of pushing the icons off the edge.
         let facts = row![
             fact("Platform", platform.to_owned()),
             fact("Size", "—".into()),
@@ -131,13 +138,15 @@ impl App {
             fact("Playtime", "—".into()),
             fact("Achievements", "—".into()),
         ]
-        .spacing(32);
+        .spacing(32)
+        .width(Fill)
+        .wrap()
+        .vertical_spacing(12);
 
         container(
             row![
                 main_action(app, install, game),
                 facts,
-                space().width(Fill),
                 icon_button(icons::HEART, "Favourite (coming later)", None),
                 icon_button(icons::SETTINGS, "Properties (coming later)", None),
             ]
@@ -175,7 +184,9 @@ impl App {
                             .width(240)
                             .style(theme::select),
                     ]
-                    .align_y(Center),
+                    .align_y(Center)
+                    .wrap()
+                    .vertical_spacing(6),
                 );
             }
             let tools = &self.launch_info.compat_tools;
@@ -190,16 +201,19 @@ impl App {
                             .width(240)
                             .style(theme::select),
                     ]
-                    .align_y(Center),
+                    .align_y(Center)
+                    .wrap()
+                    .vertical_spacing(6),
                 );
             }
         }
 
-        let mut buttons = row![
+        let mut buttons = row![hint(
             button(icon_label(icons::FOLDER_OPEN, "Browse local files", 13))
                 .padding([5, 12])
                 .style(theme::quiet_on_card),
-        ]
+            "Coming later",
+        )]
         .spacing(8);
         if installed
             || matches!(
@@ -222,7 +236,7 @@ impl App {
                 );
             }
         }
-        items = items.push(buttons.align_y(Center));
+        items = items.push(buttons.align_y(Center).wrap().vertical_spacing(8));
 
         container(items).padding(16).width(Fill).style(theme::card).into()
     }
@@ -275,7 +289,7 @@ fn main_action<'a>(
     let big = |content: Element<'a, Message>, message: Message| {
         button(container(content).center_x(Fill))
             .padding([13, 24])
-            .width(170)
+            .width(ACTION_WIDTH)
             .on_press(message)
     };
     let label = |code: char, label: &'a str| icon_label(code, label, 16);
@@ -300,11 +314,11 @@ fn main_action<'a>(
         .align_y(Center)
         .into(),
         Some(InstallState::Downloading { done, total, rate }) => {
-            let percent = *done as f64 * 100.0 / (*total).max(1) as f64;
+            let percent = crate::library::percent(*done, *total);
             row![
                 column![
-                    progress_bar(0.0..=100.0, percent as f32)
-                        .length(170)
+                    progress_bar(0.0..=100.0, percent)
+                        .length(ACTION_WIDTH)
                         .girth(6)
                         .style(theme::progress),
                     note(format!("{percent:.0}% · {}/s", human_size(*rate))),
@@ -318,13 +332,13 @@ fn main_action<'a>(
         }
         Some(InstallState::Paused(reason)) => column![
             big(label(icons::DOWNLOAD, "Resume"), Message::Install(id)).style(theme::primary),
-            note(reason.as_str()),
+            reason_under(note(reason.as_str())),
         ]
         .spacing(6)
         .into(),
         Some(InstallState::Failed(reason)) => column![
             big(label(icons::REFRESH, "Retry"), Message::Install(id)).style(theme::primary),
-            text(reason.as_str()).size(12).style(theme::colored(theme::DANGER)),
+            reason_under(text(reason.as_str()).size(12).style(theme::colored(theme::DANGER))),
         ]
         .spacing(6)
         .into(),
@@ -356,15 +370,22 @@ fn main_action<'a>(
                         small(icon_label(icons::REFRESH, "Update", 14), Message::Install(id)).style(theme::primary),
                     );
                 }
-                if let Some(GameState::Failed { note: short, .. }) = game {
-                    return column![line, text(short.as_str()).size(12).style(theme::colored(theme::DANGER))]
-                        .spacing(6)
-                        .into();
+                if let Some(GameState::Failed { note: short, details }) = game {
+                    let why = reason_under(text(short.as_str()).size(12).style(theme::colored(theme::DANGER)));
+                    return column![line, hint(why, details)].spacing(6).into();
                 }
                 line.into()
             }
         },
     }
+}
+
+/// Why a download or a launch stopped, under the big button: as wide as
+/// the button, wrapping and breaking long paths, so it can't stretch the bar.
+fn reason_under<'a>(line: text::Text<'a>) -> Element<'a, Message> {
+    container(line.wrapping(text::Wrapping::WordOrGlyph))
+        .width(ACTION_WIDTH)
+        .into()
 }
 
 fn news<'a>() -> Element<'a, Message> {
