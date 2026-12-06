@@ -11,10 +11,11 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::launch::LaunchOption;
 use crate::library::{AppKind, OwnedApp};
 
 const MAGIC: &[u8; 4] = b"RVLC";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// What the cache knows about one account's library.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,6 +39,8 @@ pub struct CachedApp {
     pub change_number: u32,
     pub name: String,
     pub kind: AppKind,
+    /// Every launch option for the public branch, from `config/launch`.
+    pub launch: Vec<LaunchOption>,
 }
 
 impl LibraryCache {
@@ -149,7 +152,10 @@ fn kind_from_u8(byte: u8) -> AppKind {
 // Layout, all integers little-endian:
 //   "RVLC" u32:version u32:change_number
 //   u32:count { u32:packageid u32:change_number u32:count { u32:appid } }
-//   u32:count { u32:appid u32:change_number u8:kind u32:len bytes:name }
+//   u32:count { u32:appid u32:change_number u8:kind str:name
+//               u32:count { str:executable str:arguments str:workingdir
+//                           str:description str:kind str:oslist u8:arch } }
+//   str = u32:len bytes (UTF-8)
 
 fn encode(cache: &LibraryCache) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + cache.packages.len() * 16 + cache.apps.len() * 32);
@@ -173,10 +179,28 @@ fn encode(cache: &LibraryCache) -> Vec<u8> {
         put(&mut out, id);
         put(&mut out, app.change_number);
         out.push(kind_to_u8(app.kind));
-        put(&mut out, app.name.len() as u32);
-        out.extend_from_slice(app.name.as_bytes());
+        put_str(&mut out, &app.name);
+        put(&mut out, app.launch.len() as u32);
+        for o in &app.launch {
+            for text in [
+                &o.executable,
+                &o.arguments,
+                &o.workingdir,
+                &o.description,
+                &o.kind,
+                &o.oslist,
+            ] {
+                put_str(&mut out, text);
+            }
+            out.push(o.arch);
+        }
     }
     out
+}
+
+fn put_str(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
 }
 
 fn decode(bytes: &[u8]) -> Option<LibraryCache> {
@@ -206,14 +230,27 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
         let id = r.u32()?;
         let change_number = r.u32()?;
         let kind = kind_from_u8(r.take(1)?[0]);
-        let len = r.u32()? as usize;
-        let name = std::str::from_utf8(r.take(len)?).ok()?.to_owned();
+        let name = r.string()?;
+        let n = r.u32()? as usize;
+        let mut launch = Vec::with_capacity(n.min(r.0.len() / 25));
+        for _ in 0..n {
+            launch.push(LaunchOption {
+                executable: r.string()?,
+                arguments: r.string()?,
+                workingdir: r.string()?,
+                description: r.string()?,
+                kind: r.string()?,
+                oslist: r.string()?,
+                arch: r.take(1)?[0],
+            });
+        }
         apps.insert(
             id,
             CachedApp {
                 change_number,
                 name,
                 kind,
+                launch,
             },
         );
     }
@@ -239,6 +276,11 @@ impl<'a> Reader<'a> {
 
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn string(&mut self) -> Option<String> {
+        let len = self.u32()? as usize;
+        Some(std::str::from_utf8(self.take(len)?).ok()?.to_owned())
     }
 }
 
@@ -272,6 +314,26 @@ mod tests {
                         change_number: 7,
                         name: "Žluťoučký kůň".into(),
                         kind: AppKind::Game,
+                        launch: vec![
+                            LaunchOption {
+                                executable: r"bin\game.exe".into(),
+                                arguments: "-novid".into(),
+                                workingdir: "bin".into(),
+                                description: "Hrát".into(),
+                                kind: "default".into(),
+                                oslist: "windows".into(),
+                                arch: 64,
+                            },
+                            LaunchOption {
+                                executable: "game.sh".into(),
+                                arguments: String::new(),
+                                workingdir: String::new(),
+                                description: String::new(),
+                                kind: String::new(),
+                                oslist: String::new(),
+                                arch: 0,
+                            },
+                        ],
                     },
                 ),
                 (
@@ -280,6 +342,7 @@ mod tests {
                         change_number: 8,
                         name: "a tool".into(),
                         kind: AppKind::Tool,
+                        launch: vec![],
                     },
                 ),
             ]),

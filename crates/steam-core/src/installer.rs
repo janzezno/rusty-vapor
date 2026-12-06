@@ -767,6 +767,7 @@ mod tests {
                 change_number: 0,
                 name: "Steamworks SDK Redist".into(),
                 kind: AppKind::Tool,
+                launch: vec![],
             },
         );
         let session = Session {

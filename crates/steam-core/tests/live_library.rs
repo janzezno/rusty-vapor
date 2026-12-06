@@ -51,6 +51,15 @@ async fn anonymous_library_loads() {
     let named = apps.iter().filter(|a| !a.name.starts_with("App ")).count();
     assert!(named * 2 > apps.len(), "most apps should have real names");
 
+    let launchable: Vec<_> = cache.apps.iter().filter(|(_, a)| !a.launch.is_empty()).collect();
+    eprintln!("{} apps with launch options, e.g.:", launchable.len());
+    for (id, app) in launchable.iter().take(8) {
+        for o in &app.launch {
+            eprintln!("  {id:>8}  [{}] {:?} {:?}", o.oslist, o.executable, o.arguments);
+        }
+    }
+    assert!(!launchable.is_empty(), "dedicated servers have launch options");
+
     // Second refresh: only what changed in the last moments, normally nothing.
     let before = cache.clone();
     let changed = library::refresh(&conn, &licenses, &mut cache)

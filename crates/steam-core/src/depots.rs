@@ -164,7 +164,7 @@ fn candidate((key, depot): &(String, Vdf)) -> Option<Candidate> {
     })
 }
 
-fn has_os(oslist: &str, os: Platform) -> bool {
+pub(crate) fn has_os(oslist: &str, os: Platform) -> bool {
     oslist.split(',').any(|o| o.trim().eq_ignore_ascii_case(os.name()))
 }
 

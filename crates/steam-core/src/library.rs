@@ -319,7 +319,7 @@ fn apps_in_package(buffer: &[u8]) -> Option<Vec<u32>> {
     }
 }
 
-/// Reads name and type from an app-info buffer (text VDF ending in a NUL).
+/// Reads name, type and launch options from an app-info buffer (text VDF ending in a NUL).
 fn parse_app(appid: u32, change_number: u32, buffer: &[u8]) -> Option<CachedApp> {
     if buffer.is_empty() {
         return None;
@@ -343,6 +343,7 @@ fn parse_app(appid: u32, change_number: u32, buffer: &[u8]) -> Option<CachedApp>
         change_number,
         name,
         kind,
+        launch: crate::launch::parse(&root),
     })
 }
 
@@ -359,10 +360,19 @@ mod tests {
             CachedApp {
                 change_number: 3,
                 name: "Example".into(),
-                kind: AppKind::Game
+                kind: AppKind::Game,
+                launch: vec![],
             }
         );
         assert_eq!(parse_app(10, 3, b""), None);
+    }
+
+    #[test]
+    fn app_info_launch_options() {
+        let buf = br#""appinfo" { "common" { "name" "X" } "config" { "launch" { "0" { "executable" "x.exe" } } } }"#;
+        let app = parse_app(10, 3, buf).unwrap();
+        assert_eq!(app.launch.len(), 1);
+        assert_eq!(app.launch[0].executable, "x.exe");
     }
 
     #[test]
@@ -409,6 +419,7 @@ mod tests {
                             change_number,
                             name: format!("App {id}"),
                             kind: AppKind::Game,
+                            launch: vec![],
                         },
                     )
                 })

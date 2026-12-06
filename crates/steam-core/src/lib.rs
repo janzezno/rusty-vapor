@@ -9,6 +9,7 @@ pub mod depots;
 pub mod dirs;
 pub mod installer;
 pub mod installs;
+pub mod launch;
 pub mod library;
 pub mod vdf;
 
