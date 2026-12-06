@@ -77,9 +77,9 @@ pub fn panel<'a>(
         }
         // Each header takes the colour of its status dots.
         let groups = [
-            ("In game", Presence::InGame..=Presence::InGame, theme::IN_GAME),
-            ("Online", Presence::Online..=Presence::Busy, theme::ONLINE),
-            ("Offline", Presence::Offline..=Presence::Offline, theme::MUTED),
+            ("In game", Presence::InGame..=Presence::InGame),
+            ("Online", Presence::Online..=Presence::Busy),
+            ("Offline", Presence::Offline..=Presence::Offline),
         ];
         let mut list = column![].spacing(2);
         if !view.requests.is_empty() {
@@ -98,7 +98,7 @@ pub fn panel<'a>(
             }
         }
         if !view.sent.is_empty() {
-            list = list.push(group_title("Sent requests", view.sent.len(), theme::MUTED));
+            list = list.push(group_title("Sent requests", view.sent.len()));
             list = list.extend(view.sent.iter().map(|f| {
                 request_row(
                     f,
@@ -109,7 +109,7 @@ pub fn panel<'a>(
         if view.friends.is_empty() {
             list = list.push(quiet_note("No friends yet."));
         }
-        for (title, presences, color) in groups {
+        for (title, presences) in groups {
             let members: Vec<&FriendRow> = view
                 .friends
                 .iter()
@@ -118,7 +118,7 @@ pub fn panel<'a>(
             if members.is_empty() {
                 continue;
             }
-            list = list.push(group_title(title, members.len(), color));
+            list = list.push(group_title(title, members.len()));
             list = list.extend(members.into_iter().map(|f| friend_row(f, now)));
         }
         let list = scrollable(list.padding(iced::Padding::default().right(10)))
@@ -130,21 +130,14 @@ pub fn panel<'a>(
     frame(column![title, body].spacing(14).into(), WIDTH)
 }
 
-/// The panel's box: the window colour, set off by a line on its left.
+/// The panel's box: a rounded panel a step below the page.
 fn frame<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
-    row![
-        container(space())
-            .width(1)
-            .height(Fill)
-            .style(|_| container::Style::default().background(theme::BORDER)),
-        container(content)
-            .width(Fill)
-            .height(Fill)
-            .padding([20, 16])
-            .style(theme::chrome),
-    ]
-    .width(width)
-    .into()
+    container(content)
+        .width(width)
+        .height(Fill)
+        .padding([20, 16])
+        .style(theme::side_panel)
+        .into()
 }
 
 fn separator<'a>() -> Element<'a, Message> {
@@ -169,8 +162,10 @@ fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable
     style
 }
 
-fn group_title<'a>(title: &str, count: usize, color: iced::Color) -> Element<'a, Message> {
-    container(caps(&format!("{title} · {count}")).style(theme::colored(color)))
+/// A group's heading. It stays neutral: the status dots on the avatars
+/// already say who is playing and who is online.
+fn group_title<'a>(title: &str, count: usize) -> Element<'a, Message> {
+    container(caps(&format!("{title} · {count}")).style(theme::faint))
         .padding(iced::Padding {
             top: 12.0,
             bottom: 4.0,

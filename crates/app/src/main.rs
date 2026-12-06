@@ -580,7 +580,19 @@ impl App {
         };
         let busy = self.installs.values().filter(|s| downloads::in_progress(s)).count();
 
-        let mut middle = row![
+        // The page and the friends panel are rounded panels on the window
+        // colour, with a gutter between them and around them; the rail sits
+        // flush on the window.
+        let mut panels = row![page].spacing(theme::GUTTER).height(Fill);
+        if self.show_friends {
+            panels = panels.push(friends::panel(
+                &self.friends,
+                &self.add_friend,
+                &self.chat_input,
+                self.requests_open,
+            ));
+        }
+        let middle = row![
             shell::rail(
                 if matches!(self.page, Page::Game(_)) {
                     Page::Library
@@ -590,17 +602,14 @@ impl App {
                 account,
                 busy
             ),
-            page
+            container(panels).padding(iced::Padding {
+                top: theme::GUTTER,
+                right: theme::GUTTER,
+                bottom: 0.0,
+                left: 0.0,
+            })
         ]
         .height(Fill);
-        if self.show_friends {
-            middle = middle.push(friends::panel(
-                &self.friends,
-                &self.add_friend,
-                &self.chat_input,
-                self.requests_open,
-            ));
-        }
         let unread: u32 = self.friends.friends.iter().map(|f| f.unread).sum();
         column![
             middle,
@@ -612,11 +621,11 @@ impl App {
     /// How wide the page between the rail and the friends panel is.
     pub(crate) fn page_width(&self) -> f32 {
         let friends = if self.show_friends {
-            friends::width(&self.friends)
+            friends::width(&self.friends) + theme::GUTTER
         } else {
             0.0
         };
-        self.window_width - shell::RAIL_WIDTH - friends
+        self.window_width - shell::RAIL_WIDTH - friends - theme::GUTTER
     }
 
     /// Asks for the pictures not on disk and not asked for yet.

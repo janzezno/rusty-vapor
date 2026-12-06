@@ -28,11 +28,15 @@ pub const FAINT: Color = hex(0x86819f);
 pub const ACCENT: Color = hex(0x8b5cf6);
 pub const ACCENT_HOVER: Color = hex(0xa78bfa);
 pub const ACCENT_PRESSED: Color = hex(0x6d28d9);
+/// The fill of a primary button: dark enough for white text at 5.7:1
+/// (`ACCENT` only manages 4.2:1).
+const ACCENT_FILL: Color = hex(0x7c3aed);
 const PLAY_FROM: Color = hex(0x7c3aed);
-const PLAY_TO: Color = hex(0xa855f7);
-// Purple is the brand and the call to action: the main buttons, what is
-// selected, and counts that want attention. The colours below each mean one
-// thing, everywhere they appear.
+const PLAY_TO: Color = hex(0x9333ea);
+// Purple is the call to action: the main buttons, the current page and counts
+// that want attention. What is selected or hovered stays neutral, so the
+// accent keeps its meaning. The colours below each mean one thing, everywhere
+// they appear.
 
 /// Playing: friends in a game, a game that is running, a check that passed.
 pub const IN_GAME: Color = hex(0x86efac);
@@ -45,6 +49,8 @@ pub const DANGER: Color = hex(0xf87171);
 
 pub const RADIUS: f32 = 6.0;
 pub const PANEL_RADIUS: f32 = 10.0;
+/// The gap between the window's panels (page, friends) and around them.
+pub const GUTTER: f32 = 8.0;
 
 /// Type scale.
 pub const TITLE: f32 = 28.0;
@@ -119,16 +125,28 @@ fn vertical(from: Color, to: Color) -> Background {
 
 // Containers.
 
-/// A page: a slight fade from top to bottom, like the official client.
+/// A page: a rounded panel lifted off the window, fading slightly from top
+/// to bottom.
 pub fn page(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(vertical(SURFACE, SURFACE_LOW)),
+        border: border::rounded(PANEL_RADIUS),
         text_color: Some(TEXT),
         ..container::Style::default()
     }
 }
 
-/// The nav rail, the status bar and the friends panel.
+/// A side panel (friends): a step below the page, so the page leads.
+pub fn side_panel(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(SURFACE_LOW.into()),
+        border: border::rounded(PANEL_RADIUS),
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
+/// The nav rail and the status bar: the window itself.
 pub fn chrome(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(BG.into()),
@@ -278,11 +296,12 @@ pub fn scrim(_theme: &Theme) -> container::Style {
     }
 }
 
-/// The outline over a cover, in the accent colour while the pointer is on it.
+/// The outline over a cover while the pointer is on it: light, not accent,
+/// so the Play button stays the only purple on the card.
 pub fn card_frame(hovered: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         border: border::rounded(RADIUS)
-            .color(if hovered { ACCENT_HOVER } else { Color::TRANSPARENT })
+            .color(if hovered { Color { a: 0.55, ..TEXT } } else { Color::TRANSPARENT })
             .width(2),
         ..container::Style::default()
     }
@@ -313,7 +332,7 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (background, text_color, border_color) = if selected {
-            (Color { a: 0.2, ..ACCENT }, ACCENT_HOVER, ACCENT)
+            (TEXT, BG, TEXT)
         } else if hovered {
             (RAISED_HOVER, TEXT, BORDER)
         } else {
@@ -345,9 +364,9 @@ fn filled(background: Background, text_color: Color, status: button::Status) -> 
 /// The main action: accent purple.
 pub fn primary(_theme: &Theme, status: button::Status) -> button::Style {
     let color = match status {
-        button::Status::Hovered => ACCENT_HOVER,
+        button::Status::Hovered => ACCENT,
         button::Status::Pressed => ACCENT_PRESSED,
-        _ => ACCENT,
+        _ => ACCENT_FILL,
     };
     filled(color.into(), Color::WHITE, status)
 }
@@ -355,7 +374,7 @@ pub fn primary(_theme: &Theme, status: button::Status) -> button::Style {
 /// Play: the one button that stands out most, with a gradient.
 pub fn play(_theme: &Theme, status: button::Status) -> button::Style {
     let (from, to) = match status {
-        button::Status::Hovered => (ACCENT, hex(0xc084fc)),
+        button::Status::Hovered => (ACCENT, hex(0xa855f7)),
         button::Status::Pressed => (ACCENT_PRESSED, PLAY_FROM),
         _ => (PLAY_FROM, PLAY_TO),
     };

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The page and the friends list are rounded panels set off from the window, in
+  separate tones. Purple is kept for the main buttons and the current page:
+  selected filters and hovered covers are now neutral, and the friends list's
+  group headings no longer repeat the status colours.
+- Primary and Play buttons are darker, so their white text meets 4.5:1 contrast.
+
 ### Fixed
 
 - Installing or updating a game refuses existing linked directories that would
