@@ -9,6 +9,8 @@ A lightweight desktop client for the Steam network, written in Rust.
 The goal is the same features as the official client with far less CPU and memory:
 a native GPU-drawn UI (iced) and no embedded web browser.
 
+![The rusty-vapor library: installed games on a shelf above a cover grid, with the friends panel on the right](docs/screenshot.png)
+
 > Not affiliated with or endorsed by Valve Corporation. "Steam" is a trademark of Valve.
 > Third-party clients go against the letter of the Steam Subscriber Agreement:
 > test with an account you can afford to lose.
