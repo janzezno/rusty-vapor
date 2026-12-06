@@ -14,7 +14,8 @@ publish.workspace = true
 # cdylib: the libsteamclient.so games load. rlib: so the tests can call it.
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+# The shim is built for x86-64 Linux only; elsewhere the crate is empty.
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 game-ipc = { version = "0.1.0", path = "../game-ipc" }
 
 [dev-dependencies]

@@ -870,6 +870,8 @@ mod tests {
         assert!(!is_32bit_windows_program(&tmp.path().join("short.exe")));
     }
 
+    // macOS and Windows disks ignore case, so there the path as written is found as is.
+    #[cfg(target_os = "linux")]
     #[test]
     fn finds_files_whatever_their_case() {
         let tmp = tempfile::tempdir().unwrap();
