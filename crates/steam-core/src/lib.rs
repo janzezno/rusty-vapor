@@ -11,9 +11,12 @@ pub mod dirs;
 pub mod games;
 pub mod installer;
 pub mod installs;
+#[cfg(target_os = "linux")]
+pub mod ipc;
 pub mod launch;
 pub mod library;
 pub mod runner;
+pub mod steam_home;
 pub mod vdf;
 
 pub use client::{Command, CommandSender, Update, spawn};

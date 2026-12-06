@@ -18,7 +18,9 @@ use crate::compat::{self, CompatChoices, CompatTool};
 use crate::depots::Platform;
 use crate::installs::{InstalledApp, LibraryFolder};
 use crate::launch::LaunchOption;
+use crate::library::OwnedApp;
 use crate::runner::{self, Ended, RunDirs, Wrapper};
+use crate::steam_home::SteamHome;
 
 /// A game that ends sooner than this after starting is reported as failing.
 const QUICK_EXIT: Duration = Duration::from_secs(10);
@@ -48,6 +50,20 @@ pub struct LaunchInfo {
     pub steamworks: HashSet<u32>,
 }
 
+/// What games are told about the account, through the shim.
+#[derive(Debug, Clone, Default)]
+pub struct Account {
+    /// 0 if not known.
+    pub steamid: u64,
+    pub persona_name: String,
+    /// Two-letter code, or empty.
+    pub country: String,
+    pub logged_on: bool,
+    pub apps: Arc<Vec<OwnedApp>>,
+    /// Fully installed apps: app id, folder, build id.
+    pub installed: Arc<Vec<(u32, PathBuf, u32)>>,
+}
+
 pub(crate) struct Games {
     states: HashMap<u32, GameState>,
     running: HashMap<u32, Running>,
@@ -58,6 +74,11 @@ pub(crate) struct Games {
     steamworks: HashSet<u32>,
     /// rusty-vapor's data folder, for Wine prefixes and logs.
     data: Option<PathBuf>,
+    /// The steamclient shim games load, if it was built.
+    shim: Option<PathBuf>,
+    /// Where the shim finds rusty-vapor; started by [`Games::start_ipc`].
+    #[cfg(target_os = "linux")]
+    ipc: Option<crate::ipc::Ipc>,
 }
 
 struct Running {
@@ -66,6 +87,8 @@ struct Running {
     log: PathBuf,
     /// Taken when the game is asked to stop.
     stop: Option<oneshot::Sender<()>>,
+    /// Its token for the shim, if it got one.
+    token: Option<String>,
 }
 
 impl Games {
@@ -81,7 +104,44 @@ impl Games {
             choices: CompatChoices::load(),
             steamworks: HashSet::new(),
             data: crate::dirs::app_data_dir(),
+            shim: crate::steam_home::find_shim(),
+            #[cfg(target_os = "linux")]
+            ipc: None,
         }
+    }
+
+    /// Opens the socket the shim talks to, if there is a shim. Call within a
+    /// tokio runtime. Without both, Steamworks games still need a Steam client.
+    pub fn start_ipc(&mut self) {
+        let Some(shim) = &self.shim else {
+            tracing::info!(
+                "no steamclient shim next to the program (build the workspace to get one); \
+                 Steamworks games will need a Steam client running"
+            );
+            return;
+        };
+        tracing::info!(shim = %shim.display(), "found the steamclient shim");
+        #[cfg(target_os = "linux")]
+        if let Some(data) = &self.data {
+            match crate::ipc::Ipc::start(data.join("run").join("ipc.sock")) {
+                Ok(ipc) => self.ipc = Some(ipc),
+                Err(err) => tracing::warn!(%err, "can't listen for games; Steamworks games will need a Steam client"),
+            }
+        }
+    }
+
+    /// The socket games talk to, to keep up to date with the account.
+    #[cfg(target_os = "linux")]
+    pub fn ipc(&self) -> Option<&crate::ipc::Ipc> {
+        self.ipc.as_ref()
+    }
+
+    /// Whether started games get the shim.
+    pub fn has_shim(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.ipc.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 
     pub fn states(&self) -> Arc<HashMap<u32, GameState>> {
@@ -123,6 +183,16 @@ impl Games {
         }
         let choices = self.choices.clone();
         let data = self.data.clone();
+        // The shim's socket and a token for this start.
+        #[cfg(target_os = "linux")]
+        let shim = self.shim.clone().zip(
+            self.ipc
+                .as_ref()
+                .map(|ipc| (ipc.path().to_path_buf(), ipc.register(appid))),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let shim: Option<(PathBuf, (PathBuf, String))> = None;
+        let token = shim.as_ref().map(|(_, (_, token))| token.clone());
         let planned = tokio::task::spawn_blocking(move || {
             let install_dir = library.install_path(&app.installdir).map_err(|e| e.to_string())?;
             let dirs = RunDirs {
@@ -157,6 +227,19 @@ impl Games {
                 Wrapper::None
             };
             let mut plan = runner::plan(appid, &install_dir, &option, wrapper, &dirs).map_err(|e| e.to_string())?;
+            if let Some((shim, (socket, token))) = shim {
+                match SteamHome::prepare(&dirs.data, &shim) {
+                    Ok(home) => {
+                        plan.steam_home = Some(home);
+                        plan.env.push((game_ipc::ENV_SOCKET, socket.into_os_string()));
+                        plan.env.push((game_ipc::ENV_TOKEN, token.into()));
+                    }
+                    Err(err) => {
+                        tracing::warn!(appid, %err, "could not set up ~/.steam for the game");
+                        notes.push(format!("could not set up ~/.steam for the game: {err}"));
+                    }
+                }
+            }
             plan.notes = notes;
             Ok::<_, String>((plan, dirs.log(appid), needs_compat.then_some(tools)))
         })
@@ -167,6 +250,7 @@ impl Games {
             Ok(planned) => planned,
             Err(error) => {
                 tracing::warn!(appid, %error, "can't launch");
+                self.forget_token(token.as_deref());
                 self.fail(appid, "Can't start", error);
                 return;
             }
@@ -178,6 +262,7 @@ impl Games {
             Ok(game) => game,
             Err(err) => {
                 tracing::warn!(appid, %err, "could not start game");
+                self.forget_token(token.as_deref());
                 self.fail(
                     appid,
                     "Can't start",
@@ -194,6 +279,7 @@ impl Games {
                 started: Instant::now(),
                 log,
                 stop: Some(stop_tx),
+                token,
             },
         );
         self.states.insert(appid, GameState::Running);
@@ -224,12 +310,13 @@ impl Games {
         let Some(running) = self.running.remove(&appid) else {
             return appid;
         };
+        self.forget_token(running.token.as_deref());
         let log = running.log.display();
         match result {
             Ok(Ended::Exited(status)) if running.started.elapsed() < QUICK_EXIT => {
                 tracing::warn!(appid, %status, "game closed right after starting");
                 let mut details = format!("The game closed right after starting ({status}).");
-                if self.steamworks.contains(&appid) {
+                if self.steamworks.contains(&appid) && !self.has_shim() {
                     details.push_str(" It uses Steamworks, which needs a Steam client running.");
                 }
                 details.push_str(&format!(" Its output is in {log}"));
@@ -248,6 +335,15 @@ impl Games {
             }
         }
         appid
+    }
+
+    fn forget_token(&self, token: Option<&str>) {
+        #[cfg(target_os = "linux")]
+        if let (Some(ipc), Some(token)) = (&self.ipc, token) {
+            ipc.forget(token);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = token;
     }
 
     fn fail(&mut self, appid: u32, note: &str, details: String) {
@@ -354,6 +450,9 @@ mod tests {
             choices: CompatChoices::default(),
             steamworks: HashSet::new(),
             data: Some(root.join("data")),
+            shim: None,
+            #[cfg(target_os = "linux")]
+            ipc: None,
         };
         (games, library, app, option)
     }

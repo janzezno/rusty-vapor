@@ -117,11 +117,19 @@ impl Installer {
 
     /// The folders of the apps that are fully installed.
     pub fn ready_dirs(&self) -> Vec<(u32, std::path::PathBuf)> {
+        self.ready_apps()
+            .into_iter()
+            .map(|(appid, dir, _)| (appid, dir))
+            .collect()
+    }
+
+    /// The apps that are fully installed: app id, folder and build id.
+    pub fn ready_apps(&self) -> Vec<(u32, std::path::PathBuf, u32)> {
         self.installed
             .keys()
             .filter_map(|&appid| {
                 let (library, app) = self.ready(appid)?;
-                Some((appid, library.install_path(&app.installdir).ok()?))
+                Some((appid, library.install_path(&app.installdir).ok()?, app.buildid))
             })
             .collect()
     }
@@ -789,6 +797,7 @@ mod tests {
                 kind: AppKind::Tool,
                 launch: vec![],
                 linux_runtime: None,
+                parent: None,
             },
         );
         let session = Session {

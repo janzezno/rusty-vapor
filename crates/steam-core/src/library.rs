@@ -54,6 +54,8 @@ pub struct OwnedApp {
     pub launch: Vec<crate::launch::LaunchOption>,
     /// The Steam Linux Runtime the native Linux build runs inside, if any.
     pub linux_runtime: Option<String>,
+    /// For DLC, the game it belongs to.
+    pub parent: Option<u32>,
 }
 
 /// Brings `cache` up to date with `licenses`, fetching only what changed.
@@ -343,12 +345,18 @@ fn parse_app(appid: u32, change_number: u32, buffer: &[u8]) -> Option<CachedApp>
         .and_then(Vdf::as_str)
         .map(AppKind::parse)
         .unwrap_or(AppKind::Other);
+    let parent = common
+        .and_then(|c| c.get("parent"))
+        .and_then(Vdf::as_i64)
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|&p| p != 0);
     Some(CachedApp {
         change_number,
         name,
         kind,
         launch: crate::launch::parse(&root),
         linux_runtime: crate::launch::linux_runtime(&root),
+        parent,
     })
 }
 
@@ -368,9 +376,14 @@ mod tests {
                 kind: AppKind::Game,
                 launch: vec![],
                 linux_runtime: None,
+                parent: None,
             }
         );
         assert_eq!(parse_app(10, 3, b""), None);
+
+        let dlc = b"\"appinfo\"\n{\n\"common\"\n{\n\"name\" \"Extra\"\n\"type\" \"DLC\"\n\"parent\" \"10\"\n}\n}\n\0";
+        let app = parse_app(11, 1, dlc).unwrap();
+        assert_eq!((app.kind, app.parent), (AppKind::Dlc, Some(10)));
     }
 
     #[test]
@@ -427,6 +440,7 @@ mod tests {
                             kind: AppKind::Game,
                             launch: vec![],
                             linux_runtime: None,
+                            parent: None,
                         },
                     )
                 })

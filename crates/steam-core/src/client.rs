@@ -19,11 +19,11 @@ use std::time::Duration;
 use steam_auth::store::{self, SavedLogin};
 use steam_auth::{AuthSession, CodeKind, Confirmation, Tokens};
 use steam_net::{Connection, Event, cm};
-use steam_proto::{CMsgClientLicenseList, EMsg};
+use steam_proto::{CMsgClientAccountInfo, CMsgClientLicenseList, EMsg};
 use tokio::sync::mpsc;
 
 use crate::cache::{self, LibraryCache};
-use crate::games::{GameState, Games, LaunchInfo};
+use crate::games::{Account, GameState, Games, LaunchInfo};
 use crate::installer::{InstallState, Installer, Session};
 use crate::launch::LaunchOption;
 use crate::library::{self, OwnedApp};
@@ -109,9 +109,10 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (update_tx, update_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let (installer, games) = tokio::task::spawn_blocking(|| (Installer::load(), Games::load()))
+        let (installer, mut games) = tokio::task::spawn_blocking(|| (Installer::load(), Games::load()))
             .await
             .expect("library scan task");
+        games.start_ipc();
         let client = Client {
             commands: cmd_rx,
             updates: update_tx,
@@ -213,6 +214,14 @@ impl Client {
                 return Err(Offline::NeedLogin(Some(format!("Could not read the keyring: {err}"))));
             }
         };
+
+        // Games started before we're online still learn who plays.
+        let steamid = saved.steamid().unwrap_or_default();
+        let name = saved.account_name.clone();
+        self.update_games(|a| {
+            a.steamid = steamid;
+            a.persona_name = name;
+        });
 
         // Show the library from last time while we connect.
         let library = load_cache(&saved.account_name).await;
@@ -405,7 +414,32 @@ impl Client {
         }))
     }
 
-    async fn stay_online(&mut self, mut online: Online) -> Ended {
+    async fn stay_online(&mut self, online: Online) -> Ended {
+        let steamid = online.conn.steamid().0;
+        let name = online.account_name.clone();
+        self.update_games(|a| {
+            a.steamid = steamid;
+            a.logged_on = true;
+            if a.persona_name.is_empty() {
+                a.persona_name = name;
+            }
+        });
+        let ended = self.online_loop(online).await;
+        self.update_games(|a| {
+            a.logged_on = false;
+            if matches!(ended, Ended::Logout(_)) {
+                // Keep what the games show from the library and installs.
+                *a = Account {
+                    apps: a.apps.clone(),
+                    installed: a.installed.clone(),
+                    ..Account::default()
+                };
+            }
+        });
+        ended
+    }
+
+    async fn online_loop(&mut self, mut online: Online) -> Ended {
         self.tell(Update::LoggedOn {
             account_name: online.account_name.clone(),
             steamid: online.conn.steamid().0,
@@ -445,6 +479,17 @@ impl Client {
                             }
                             // Whatever is on screen (the cached library, if any) stays.
                             Err(err) => tracing::warn!(%err, "could not load library"),
+                        }
+                    }
+                    Some(Event::Packet(packet)) if packet.emsg == EMsg::ClientAccountInfo => {
+                        match packet.decode_body::<CMsgClientAccountInfo>() {
+                            Ok(info) => self.update_games(|a| {
+                                if let Some(name) = info.persona_name.filter(|n| !n.is_empty()) {
+                                    a.persona_name = name;
+                                }
+                                a.country = info.ip_country.unwrap_or_default();
+                            }),
+                            Err(err) => tracing::warn!(%err, "bad account info"),
                         }
                     }
                     Some(Event::Packet(packet)) if packet.emsg == EMsg::ClientLoggedOff => {
@@ -503,11 +548,25 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 impl Client {
     fn tell_installs(&self) {
         self.tell(Update::Installs(self.installer.states()));
+        let installed = Arc::new(self.installer.ready_apps());
+        self.update_games(|a| a.installed = installed);
     }
 
     fn show_library(&mut self, apps: Vec<OwnedApp>) {
         self.apps = Arc::new(apps);
         self.tell(Update::Library(self.apps.clone()));
+        let apps = self.apps.clone();
+        self.update_games(|a| a.apps = apps);
+    }
+
+    /// Changes what running and future games are told about the account.
+    fn update_games(&self, change: impl FnOnce(&mut Account)) {
+        #[cfg(target_os = "linux")]
+        if let Some(ipc) = self.games.ipc() {
+            ipc.update(change);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = change;
     }
 
     fn tell_games(&self) {

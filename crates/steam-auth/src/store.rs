@@ -22,6 +22,23 @@ pub struct SavedLogin {
     pub guard_data: Option<String>,
 }
 
+impl SavedLogin {
+    /// The account's SteamID, read from the refresh token (a JWT whose
+    /// `sub` claim holds it). Lets games know who plays while offline.
+    pub fn steamid(&self) -> Option<u64> {
+        use base64::Engine as _;
+        let payload = self.refresh_token.split('.').nth(1)?;
+        let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload.trim_end_matches('='))
+            .ok()?;
+        #[derive(Deserialize)]
+        struct Claims {
+            sub: String,
+        }
+        serde_json::from_slice::<Claims>(&json).ok()?.sub.parse().ok()
+    }
+}
+
 impl From<&Tokens> for SavedLogin {
     fn from(t: &Tokens) -> Self {
         SavedLogin {
@@ -79,4 +96,31 @@ pub fn clear() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login(token: &str) -> SavedLogin {
+        SavedLogin {
+            account_name: "a".into(),
+            refresh_token: token.into(),
+            guard_data: None,
+        }
+    }
+
+    #[test]
+    fn steamid_from_token() {
+        use base64::Engine as _;
+        let b64 = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        let token = format!(
+            "{}.{}.sig",
+            b64(r#"{"typ":"JWT"}"#),
+            b64(r#"{"iss":"steam","sub":"76561197960287930","aud":["client"]}"#)
+        );
+        assert_eq!(login(&token).steamid(), Some(76561197960287930));
+        assert_eq!(login("not a token").steamid(), None);
+        assert_eq!(login(&format!("x.{}.y", b64(r#"{"sub":"abc"}"#))).steamid(), None);
+    }
 }

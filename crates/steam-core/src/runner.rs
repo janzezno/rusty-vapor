@@ -20,6 +20,7 @@ use thiserror::Error;
 
 use crate::compat::CompatTool;
 use crate::launch::LaunchOption;
+use crate::steam_home::SteamHome;
 
 /// How long a game gets to close after being asked before it is killed.
 #[cfg(unix)]
@@ -92,6 +93,8 @@ pub struct LaunchPlan {
     /// leave the flag off a Linux game's main program, as the official
     /// client sets it when starting the game.
     pub make_executable: Option<PathBuf>,
+    /// Our `~/.steam` to mount for the game, so it loads the shim.
+    pub steam_home: Option<SteamHome>,
 }
 
 /// What a game runs inside.
@@ -147,12 +150,14 @@ pub fn plan(
                 compat_tool: None,
                 notes: Vec::new(),
                 make_executable: None,
+                steam_home: None,
             });
         }
         return Ok(LaunchPlan {
             appid,
             notes: Vec::new(),
             make_executable,
+            steam_home: None,
             program: exe.into_os_string(),
             args,
             cwd,
@@ -200,6 +205,7 @@ pub fn plan(
         compat_tool: Some(tool.name.clone()),
         notes: Vec::new(),
         make_executable,
+        steam_home: None,
     })
 }
 
@@ -338,6 +344,33 @@ pub fn spawn(plan: &LaunchPlan, log: &Path) -> io::Result<Game> {
         writeln!(out, "rusty-vapor: {key}={}", value.to_string_lossy())?;
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(home) = &plan.steam_home {
+        writeln!(out, "rusty-vapor: ~/.steam for this game is {}", home.dir.display())?;
+        let started = private_steam::Mount::new(home).and_then(|mount| {
+            let mut command = command(plan, &out)?;
+            // SAFETY: `enter` only makes async-signal-safe calls and doesn't allocate.
+            unsafe { command.pre_exec(move || mount.enter()) };
+            command.spawn()
+        });
+        match started {
+            Ok(child) => return Ok(Game::started(plan, child)),
+            Err(err) => {
+                tracing::warn!(appid = plan.appid, %err, "no private ~/.steam, starting the game without it");
+                writeln!(
+                    out,
+                    "rusty-vapor: could not give the game its own ~/.steam ({err}); \
+                     starting it without, so Steamworks needs a Steam client running"
+                )?;
+            }
+        }
+    }
+    let child = command(plan, &out)?.spawn()?;
+    Ok(Game::started(plan, child))
+}
+
+/// The command for `plan`, with its output going to `out`.
+fn command(plan: &LaunchPlan, out: &std::fs::File) -> io::Result<tokio::process::Command> {
     let mut command = tokio::process::Command::new(&plan.program);
     command
         .args(&plan.args)
@@ -345,16 +378,98 @@ pub fn spawn(plan: &LaunchPlan, log: &Path) -> io::Result<Game> {
         .envs(plan.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
-        .stderr(out);
+        .stderr(out.try_clone()?);
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?;
-    let pid = child.id().unwrap_or_default();
-    tracing::info!(appid = plan.appid, pid, "game started");
-    Ok(Game { child, pid })
+    Ok(command)
+}
+
+/// Mounting our `~/.steam` in a namespace of the game's own.
+///
+/// The child makes a user namespace (which needs no privileges where the
+/// system allows unprivileged user namespaces), maps its own user and group
+/// into it, and gets a mount namespace in which it bind-mounts the folder.
+/// Its user id stays the same. Only the game and what it starts see the
+/// mount; nothing changes on disk.
+#[cfg(target_os = "linux")]
+mod private_steam {
+    use std::ffi::{CStr, CString};
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+
+    use crate::steam_home::SteamHome;
+
+    pub struct Mount {
+        source: CString,
+        target: CString,
+        uid_map: Vec<u8>,
+        gid_map: Vec<u8>,
+    }
+
+    impl Mount {
+        /// Everything prepared in the parent, as the child mustn't allocate.
+        pub fn new(home: &SteamHome) -> io::Result<Mount> {
+            let c = |p: &std::path::Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
+            // SAFETY: getuid and getgid always succeed.
+            let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+            Ok(Mount {
+                source: c(&home.dir)?,
+                target: c(&home.target)?,
+                uid_map: format!("{uid} {uid} 1").into_bytes(),
+                gid_map: format!("{gid} {gid} 1").into_bytes(),
+            })
+        }
+
+        /// Runs in the child between fork and exec.
+        pub fn enter(&self) -> io::Result<()> {
+            // SAFETY: plain syscalls on valid, NUL-terminated strings.
+            unsafe {
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                match write(c"/proc/self/setgroups", b"deny") {
+                    Err(err) if err.raw_os_error() != Some(libc::ENOENT) => return Err(err),
+                    _ => {}
+                }
+                write(c"/proc/self/uid_map", &self.uid_map)?;
+                write(c"/proc/self/gid_map", &self.gid_map)?;
+                let flags = libc::MS_BIND | libc::MS_REC;
+                let none = std::ptr::null();
+                if libc::mount(self.source.as_ptr(), self.target.as_ptr(), none, flags, none.cast()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Writes `data` to `path` in one go, without allocating.
+    unsafe fn write(path: &CStr, data: &[u8]) -> io::Result<()> {
+        // SAFETY: `path` is NUL-terminated; `data` is valid for its length.
+        unsafe {
+            let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let written = libc::write(fd, data.as_ptr().cast(), data.len());
+            let result = if written == data.len() as isize {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            };
+            libc::close(fd);
+            result
+        }
+    }
 }
 
 impl Game {
+    fn started(plan: &LaunchPlan, child: tokio::process::Child) -> Game {
+        let pid = child.id().unwrap_or_default();
+        tracing::info!(appid = plan.appid, pid, "game started");
+        Game { child, pid }
+    }
+
     pub fn pid(&self) -> u32 {
         self.pid
     }
@@ -709,6 +824,7 @@ mod tests {
             compat_tool: None,
             notes: Vec::new(),
             make_executable: None,
+            steam_home: None,
         }
     }
 
@@ -734,6 +850,39 @@ mod tests {
         assert!(text.contains("rusty-vapor: starting app 10"));
         assert!(text.contains("hello") && text.contains("bye"), "{text}");
         assert!(tmp.path().join("prefix").is_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn game_sees_its_own_steam_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shim = tmp.path().join("libsteamclient.so");
+        std::fs::write(&shim, b"").unwrap();
+        let target = tmp.path().join("dot-steam");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("steam.pid"), "1").unwrap();
+        let home = SteamHome::prepare_in(&tmp.path().join("client"), &target, &shim).unwrap();
+        let t = target.display();
+        let mut plan = script_plan(
+            tmp.path(),
+            &format!("readlink \"{t}/sdk64/steamclient.so\"; cat \"{t}/steam.pid\"; echo; id -u"),
+        );
+        plan.steam_home = Some(home);
+        let log = tmp.path().join("10.log");
+        let ended = spawn(&plan, &log).unwrap().run(std::future::pending()).await.unwrap();
+        assert!(matches!(ended, Ended::Exited(status) if status.success()));
+        let text = std::fs::read_to_string(&log).unwrap();
+        // The real folder is unchanged either way.
+        assert_eq!(std::fs::read_to_string(target.join("steam.pid")).unwrap(), "1");
+        assert!(!target.join("sdk64").exists());
+        if text.contains("could not give the game its own ~/.steam") {
+            eprintln!("user namespaces aren't available here; skipping the rest:\n{text}");
+            return;
+        }
+        // SAFETY: getuid always succeeds.
+        let uid = unsafe { libc::getuid() };
+        let expected = format!("{}\n{}\n{uid}\n", shim.display(), std::process::id());
+        assert!(text.ends_with(&expected), "{text}");
     }
 
     #[cfg(unix)]

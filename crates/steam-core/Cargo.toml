@@ -11,13 +11,15 @@ categories.workspace = true
 publish.workspace = true
 
 [dependencies]
+game-ipc = { version = "0.1.0", path = "../game-ipc" }
+getrandom = "0.4.3"
 prost = "0.14.6"
 steam-auth = { version = "0.1.0", path = "../steam-auth" }
 steam-content = { version = "0.1.0", path = "../steam-content" }
 steam-net = { version = "0.1.0", path = "../steam-net" }
 steam-proto = { version = "0.1.0", path = "../steam-proto" }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "process"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "process", "net", "io-util"] }
 tracing = "0.1.44"
 
 [target.'cfg(unix)'.dependencies]

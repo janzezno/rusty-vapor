@@ -15,7 +15,7 @@ use crate::launch::LaunchOption;
 use crate::library::{AppKind, OwnedApp};
 
 const MAGIC: &[u8; 4] = b"RVLC";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// What the cache knows about one account's library.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,6 +43,8 @@ pub struct CachedApp {
     pub launch: Vec<LaunchOption>,
     /// The Steam Linux Runtime the native Linux build runs inside, if any.
     pub linux_runtime: Option<String>,
+    /// For DLC, the game it belongs to.
+    pub parent: Option<u32>,
 }
 
 impl LibraryCache {
@@ -61,6 +63,7 @@ impl LibraryCache {
                 kind: app.kind,
                 launch: app.launch.clone(),
                 linux_runtime: app.linux_runtime.clone(),
+                parent: app.parent,
             })
             .collect();
         apps.sort_by_cached_key(|a| (a.name.to_lowercase(), a.appid));
@@ -159,7 +162,7 @@ fn kind_from_u8(byte: u8) -> AppKind {
 //   u32:count { u32:appid u32:change_number u8:kind str:name
 //               u32:count { str:executable str:arguments str:workingdir
 //                           str:description str:kind str:oslist u8:arch }
-//               str:linux_runtime (empty for none) }
+//               str:linux_runtime (empty for none) u32:parent (0 for none) }
 //   str = u32:len bytes (UTF-8)
 
 fn encode(cache: &LibraryCache) -> Vec<u8> {
@@ -200,6 +203,7 @@ fn encode(cache: &LibraryCache) -> Vec<u8> {
             out.push(o.arch);
         }
         put_str(&mut out, app.linux_runtime.as_deref().unwrap_or_default());
+        put(&mut out, app.parent.unwrap_or(0));
     }
     out
 }
@@ -231,7 +235,7 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
     }
 
     let count = r.u32()? as usize;
-    let mut apps = HashMap::with_capacity(count.min(r.0.len() / 13));
+    let mut apps = HashMap::with_capacity(count.min(r.0.len() / 17));
     for _ in 0..count {
         let id = r.u32()?;
         let change_number = r.u32()?;
@@ -251,6 +255,7 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
             });
         }
         let linux_runtime = Some(r.string()?).filter(|s| !s.is_empty());
+        let parent = Some(r.u32()?).filter(|&p| p != 0);
         apps.insert(
             id,
             CachedApp {
@@ -259,6 +264,7 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
                 kind,
                 launch,
                 linux_runtime,
+                parent,
             },
         );
     }
@@ -343,16 +349,18 @@ mod tests {
                             },
                         ],
                         linux_runtime: Some("SteamLinuxRuntime_sniper".into()),
+                        parent: None,
                     },
                 ),
                 (
                     20,
                     CachedApp {
                         change_number: 8,
-                        name: "a tool".into(),
-                        kind: AppKind::Tool,
+                        name: "a DLC".into(),
+                        kind: AppKind::Dlc,
                         launch: vec![],
                         linux_runtime: None,
+                        parent: Some(10),
                     },
                 ),
             ]),
@@ -397,7 +405,7 @@ mod tests {
     #[test]
     fn apps_sorted_by_name() {
         let names: Vec<String> = sample().apps().into_iter().map(|a| a.name).collect();
-        assert_eq!(names, ["a tool", "Žluťoučký kůň"]);
+        assert_eq!(names, ["a DLC", "Žluťoučký kůň"]);
     }
 
     #[test]
