@@ -26,10 +26,15 @@ pub fn data_dir() -> Option<PathBuf> {
     }
 }
 
+/// rusty-vapor's own data folder: `<data dir>/rusty-vapor`.
+pub fn app_data_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("rusty-vapor"))
+}
+
 /// The folder games are installed into: `RUSTY_VAPOR_LIBRARY` if set,
 /// else `<data dir>/rusty-vapor/library`.
 pub fn library_dir() -> Option<PathBuf> {
-    env_dir("RUSTY_VAPOR_LIBRARY").or_else(|| Some(data_dir()?.join("rusty-vapor").join("library")))
+    env_dir("RUSTY_VAPOR_LIBRARY").or_else(|| Some(app_data_dir()?.join("library")))
 }
 
 fn env_dir(var: &str) -> Option<PathBuf> {
