@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `~/.steam`, so the official client's folder is never touched. 32-bit
   Windows games run in Proton's WoW64 mode so that they get it too. Where that
   isn't possible, such games are marked "May need Steam".
+- Games wrapped in Steam's DRM start through rusty-vapor: when a game starts,
+  rusty-vapor asks Steam for its ownership ticket and hands it to the game.
+  The ticket is kept in `~/.local/share/rusty-vapor/tickets`, so such games
+  also start offline later, until the ticket expires.
 
 ### Changed
 

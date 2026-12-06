@@ -112,6 +112,20 @@ down. At start-up they ask for `SteamController008` and `SteamInput006`, which
 get the do-nothing object. `SteamAPI_Shutdown` may `dlclose` the client, so the
 shim is linked with `-z nodelete`: its reader thread keeps running code from it.
 
+## Ownership tickets (Steam's DRM)
+
+Games wrapped in SteamStub (a `.bind` section in the `.exe`) load the client
+themselves before the game's code runs, ask `GetISteamGenericInterface` for
+`STEAMAPPTICKET_INTERFACE_VERSION001`, and call its only method,
+`GetAppOwnershipTicketData(appid, buffer, size, &appid_at, &steamid_at,
+&signature_at, &signature_size)`. Without a ticket signed by Steam they stop
+with "Application load error 6:0000065432". The ticket comes from the CM
+(`ClientGetAppOwnershipTicket`, EMsg 857, answered by 858), and the offsets
+returned are where its fields sit: SteamID at 8, app id at 16, and the
+signature right after the part whose length is the ticket's first `u32`.
+rusty-vapor fetches the ticket at each start while signed in, keeps the last
+one (`crates/steam-core/src/tickets.rs`), and passes it in the session.
+
 ## How rusty-vapor uses this
 
 See `crates/steam-core/src/steam_home.rs`: each game gets a private

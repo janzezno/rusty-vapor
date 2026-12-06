@@ -33,7 +33,9 @@ Early. Working today:
 Most games use the Steamworks API, which expects a running Steam client. On
 Linux (x86-64), rusty-vapor gives these games a stand-in of its own,
 `libsteamclient.so`, so they start without the official client and see your
-account, the DLC you own and where games are installed. Not there yet:
+account, the DLC you own and where games are installed. Games wrapped in
+Steam's DRM get their ownership ticket, fetched when you start them while
+signed in and kept for offline starts. Not there yet:
 achievements and stats, auth tickets (needed by most online multiplayer) and
 Steam Cloud. Each game gets the stand-in through a private view of `~/.steam`,
 which needs unprivileged user namespaces (allowed on Arch and Fedora, restricted

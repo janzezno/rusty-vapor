@@ -2,7 +2,8 @@
 //!
 //! [`Ipc::start`] listens on a Unix socket in rusty-vapor's data folder
 //! (only the user can open it). Each game start gets a token from
-//! [`Ipc::register`], passed to the game in its environment. A shim that
+//! [`Ipc::register`], passed to the game in its environment, along with the
+//! game's ownership ticket if there is one. A shim that
 //! connects with a known token gets a [`Session`] for that game, built from
 //! the [`Account`] the client keeps up to date, and then a [`Logon`] message
 //! whenever the sign-in state changes. See the `game-ipc` crate for the
@@ -28,6 +29,14 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The only language rusty-vapor installs games in so far.
 const LANGUAGE: &str = "english";
 
+/// What a game start's token stands for.
+#[derive(Clone)]
+struct Grant {
+    appid: u32,
+    /// Its ownership ticket; empty if there is none.
+    ticket: Arc<Vec<u8>>,
+}
+
 /// The running server. Cloning gives another handle to it.
 #[derive(Clone)]
 pub struct Ipc {
@@ -38,8 +47,8 @@ struct Inner {
     path: PathBuf,
     /// Sent to games as [`Session::userdata`].
     userdata: PathBuf,
-    /// Tokens of started games, and their app ids.
-    tokens: Mutex<HashMap<String, u32>>,
+    /// Tokens of started games, and what each start was given.
+    tokens: Mutex<HashMap<String, Grant>>,
     account: watch::Sender<Account>,
 }
 
@@ -78,13 +87,18 @@ impl Ipc {
         &self.inner.path
     }
 
-    /// A new token for a start of `appid`. It stays valid until [`Ipc::forget`],
-    /// as a game may connect from more than one process.
-    pub fn register(&self, appid: u32) -> String {
+    /// A new token for a start of `appid`, whose ownership ticket is `ticket`.
+    /// It stays valid until [`Ipc::forget`], as a game may connect from more
+    /// than one process.
+    pub fn register(&self, appid: u32, ticket: Option<Vec<u8>>) -> String {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("the OS has random numbers");
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        self.inner.tokens.lock().unwrap().insert(token.clone(), appid);
+        let grant = Grant {
+            appid,
+            ticket: Arc::new(ticket.unwrap_or_default()),
+        };
+        self.inner.tokens.lock().unwrap().insert(token.clone(), grant);
         token
     }
 
@@ -98,8 +112,9 @@ impl Ipc {
     }
 }
 
-/// The session `appid` is told about on connecting.
-fn session(account: &Account, appid: u32, userdata: &Path) -> Session {
+/// The session a start is told about on connecting.
+fn session(account: &Account, grant: &Grant, userdata: &Path) -> Session {
+    let appid = grant.appid;
     let mut owned_apps: Vec<u32> = account.apps.iter().map(|a| a.appid).collect();
     owned_apps.sort_unstable();
     owned_apps.dedup();
@@ -113,9 +128,14 @@ fn session(account: &Account, appid: u32, userdata: &Path) -> Session {
         })
         .collect();
     dlc.sort_by_key(|d| d.appid);
+    // Offline the account isn't known, but its ticket says who it is.
+    let steamid = match account.steamid {
+        0 => crate::tickets::parse(&grant.ticket).map_or(0, |t| t.steamid),
+        id => id,
+    };
     Session {
         appid,
-        steamid: account.steamid,
+        steamid,
         persona_name: account.persona_name.clone(),
         logged_on: account.logged_on,
         language: LANGUAGE.to_owned(),
@@ -132,6 +152,7 @@ fn session(account: &Account, appid: u32, userdata: &Path) -> Session {
             .collect(),
         country: account.country.clone(),
         userdata: userdata.to_string_lossy().into_owned(),
+        ownership_ticket: grant.ticket.to_vec(),
     }
 }
 
@@ -162,16 +183,17 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
     let Some(from_game::Msg::Hello(hello)) = hello.msg else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a hello"));
     };
-    let Some(appid) = inner.tokens.lock().unwrap().get(&hello.token).copied() else {
+    let Some(grant) = inner.tokens.lock().unwrap().get(&hello.token).cloned() else {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unknown token"));
     };
+    let appid = grant.appid;
     tracing::info!(appid, pid = hello.pid, "game connected");
 
     let mut account = inner.account.subscribe();
     let (session, mut sent) = {
         let account = account.borrow_and_update();
         (
-            session(&account, appid, &inner.userdata),
+            session(&account, &grant, &inner.userdata),
             (account.logged_on, account.steamid),
         )
     };
@@ -282,7 +304,8 @@ mod tests {
             ]);
             a.installed = Arc::new(vec![(10, tmp.path().join("Game"), 7)]);
         });
-        let token = ipc.register(10);
+        let ticket = crate::tickets::tests::ticket(76561197960287930, 10);
+        let token = ipc.register(10, Some(ticket.clone()));
         let path = ipc.path().to_path_buf();
 
         let shim = std::thread::spawn(move || {
@@ -309,6 +332,7 @@ mod tests {
         assert_eq!(session.installed[0].buildid, 7);
         assert_eq!(session.language, "english");
         assert_eq!(Path::new(&session.userdata), tmp.path().join("userdata"));
+        assert_eq!(session.ownership_ticket, ticket);
         assert_eq!(
             second.msg,
             Some(to_game::Msg::Logon(Logon {
@@ -318,11 +342,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn offline_the_ticket_says_who_the_player_is() {
+        let grant = |ticket: Option<Vec<u8>>| Grant {
+            appid: 10,
+            ticket: Arc::new(ticket.unwrap_or_default()),
+        };
+        let ticket = crate::tickets::tests::ticket(76561197960287930, 10);
+        let offline = Account::default();
+        let userdata = Path::new("/userdata");
+        assert_eq!(session(&offline, &grant(None), userdata).steamid, 0);
+        assert_eq!(
+            session(&offline, &grant(Some(ticket.clone())), userdata).steamid,
+            76561197960287930
+        );
+        let online = Account {
+            steamid: 76561197960287931,
+            ..Account::default()
+        };
+        assert_eq!(
+            session(&online, &grant(Some(ticket)), userdata).steamid,
+            76561197960287931
+        );
+    }
+
     #[tokio::test]
     async fn unknown_token_is_turned_away() {
         let tmp = tempfile::tempdir().unwrap();
         let ipc = Ipc::start(tmp.path().join("ipc.sock"), tmp.path().join("userdata")).unwrap();
-        let token = ipc.register(10);
+        let token = ipc.register(10, None);
         ipc.forget(&token);
         let path = ipc.path().to_path_buf();
         let result = tokio::task::spawn_blocking(move || {

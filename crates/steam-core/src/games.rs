@@ -172,7 +172,8 @@ impl Games {
     }
 
     /// Starts `appid` with `option`. `linux_runtime` is the Steam Linux
-    /// Runtime its native Linux build asks for. Failures show in [`Games::states`].
+    /// Runtime its native Linux build asks for. `conn`, if signed in, is asked
+    /// for the game's ownership ticket. Failures show in [`Games::states`].
     pub async fn launch(
         &mut self,
         appid: u32,
@@ -180,19 +181,25 @@ impl Games {
         linux_runtime: Option<String>,
         library: LibraryFolder,
         app: InstalledApp,
+        conn: Option<&steam_net::Connection>,
     ) {
         if self.is_running(appid) {
             return;
         }
         let choices = self.choices.clone();
         let data = self.data.clone();
-        // The shim's socket and a token for this start.
+        // The shim's socket and a token for this start, which brings the ticket.
         #[cfg(target_os = "linux")]
-        let shim = self.shim.clone().zip(
-            self.ipc
-                .as_ref()
-                .map(|ipc| (ipc.path().to_path_buf(), ipc.register(appid))),
-        );
+        let shim = match (&self.shim, &self.ipc, &data) {
+            (Some(shim), Some(ipc), Some(data)) => {
+                let steamid = conn.map_or(0, |c| c.steamid().0);
+                let ticket = crate::tickets::for_launch(conn, &data.join("tickets"), appid, steamid).await;
+                Some((shim.clone(), (ipc.path().to_path_buf(), ipc.register(appid, ticket))))
+            }
+            _ => None,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = conn;
         #[cfg(not(target_os = "linux"))]
         let shim: Option<(PathBuf, (PathBuf, String))> = None;
         let token = shim.as_ref().map(|(_, (_, token))| token.clone());
@@ -472,7 +479,7 @@ mod tests {
     async fn quick_exit_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut games, library, app, option) = setup(tmp.path(), "echo started; sleep 0.3");
-        games.launch(10, option, None, library, app).await;
+        games.launch(10, option, None, library, app, None).await;
         assert_eq!(games.states().get(&10), Some(&GameState::Running));
         let played = games.games_played();
         assert_eq!(played.games_played.len(), 1);
@@ -496,10 +503,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (mut games, library, app, option) = setup(tmp.path(), "sleep 30");
         games
-            .launch(10, option.clone(), None, library.clone(), app.clone())
+            .launch(10, option.clone(), None, library.clone(), app.clone(), None)
             .await;
         // Starting it again while it runs does nothing.
-        games.launch(10, option, None, library, app).await;
+        games.launch(10, option, None, library, app, None).await;
         assert_eq!(games.running.len(), 1);
 
         games.stop(10);
@@ -513,7 +520,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (mut games, library, app, mut option) = setup(tmp.path(), "");
         option.executable = "gone.sh".into();
-        games.launch(10, option, None, library, app).await;
+        games.launch(10, option, None, library, app, None).await;
         assert!(!games.any_running());
         assert!(matches!(
             games.states().get(&10),

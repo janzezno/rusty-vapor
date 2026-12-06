@@ -37,6 +37,8 @@ pub struct Session {
     pub installed: Vec<Installed>,
     /// rusty-vapor's userdata folder.
     pub userdata: Option<PathBuf>,
+    /// Steam's ownership ticket for the game; empty if there is none.
+    pub ownership_ticket: Vec<u8>,
     /// When the shim was loaded.
     pub started: Instant,
     logged_on: AtomicBool,
@@ -167,6 +169,7 @@ impl Session {
             dlc: Vec::new(),
             installed: Vec::new(),
             userdata: None,
+            ownership_ticket: Vec::new(),
             started: Instant::now(),
             logged_on: AtomicBool::new(false),
             steamid: AtomicU64::new(0),
@@ -239,6 +242,7 @@ impl From<game_ipc::Session> for Session {
                 })
                 .collect(),
             userdata: (!s.userdata.is_empty()).then(|| PathBuf::from(s.userdata)),
+            ownership_ticket: s.ownership_ticket,
             started: Instant::now(),
             logged_on: AtomicBool::new(s.logged_on),
             steamid: AtomicU64::new(s.steamid),

@@ -17,6 +17,7 @@ pub mod launch;
 pub mod library;
 pub mod runner;
 pub mod steam_home;
+pub mod tickets;
 pub mod vdf;
 
 pub use client::{Command, CommandSender, Update, spawn};

@@ -264,7 +264,7 @@ impl Client {
                                 return Err(Offline::NeedLogin(None));
                             }
                             Some(command) => {
-                                self.on_command(command).await;
+                                self.on_command(command, None).await;
                             }
                         },
                         _ = self.games.ended() => self.tell_games(),
@@ -510,7 +510,7 @@ impl Client {
                         return Ended::Logout(online.account_name);
                     }
                     Some(command) => {
-                        let changed = self.on_command(command).await;
+                        let changed = self.on_command(command, Some(&online.conn)).await;
                         if changed.installs {
                             self.installer.start_next(&session(&online, &self.http));
                             self.tell_installs();
@@ -573,9 +573,9 @@ impl Client {
         self.tell(Update::Games(self.games.states()));
     }
 
-    /// Handles the install and game commands, which work online and offline.
-    /// Sign-in commands are ignored here.
-    async fn on_command(&mut self, command: Command) -> Changed {
+    /// Handles the install and game commands, which work online and offline
+    /// (`conn` is `None`). Sign-in commands are ignored here.
+    async fn on_command(&mut self, command: Command, conn: Option<&Connection>) -> Changed {
         match command {
             // A running game's files stay as they are.
             Command::Install(appid) | Command::Pause(appid) | Command::Uninstall(appid)
@@ -598,7 +598,7 @@ impl Client {
                     .iter()
                     .find(|a| a.appid == appid)
                     .and_then(|a| a.linux_runtime.clone());
-                self.games.launch(appid, option, runtime, library, app).await;
+                self.games.launch(appid, option, runtime, library, app, conn).await;
                 self.tell_games();
                 Changed {
                     playing: self.games.is_running(appid),

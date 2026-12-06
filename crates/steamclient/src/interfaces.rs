@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::{Mutex, OnceLock};
 
-use crate::{apps, client, friends, user, utils};
+use crate::{app_ticket, apps, client, friends, user, utils};
 
 /// A method table entry.
 pub type Slot = *const ();
@@ -50,6 +50,7 @@ pub fn versions() -> impl Iterator<Item = &'static Version> {
         apps::VERSIONS,
         utils::VERSIONS,
         friends::VERSIONS,
+        app_ticket::VERSIONS,
     ]
     .into_iter()
     .flatten()
@@ -140,6 +141,7 @@ mod tests {
             apps::VERSIONS,
             utils::VERSIONS,
             friends::VERSIONS,
+            app_ticket::VERSIONS,
         ] {
             let listed: HashSet<_> = family.iter().flat_map(|v| v.methods.iter().copied()).collect();
             for (name, _) in family[0].code {

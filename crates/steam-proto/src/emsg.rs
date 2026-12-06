@@ -42,6 +42,8 @@ emsgs! {
     ClientLogOff = 706,
     ClientLogOnResponse = 751,
     ClientLoggedOff = 757,
+    ClientGetAppOwnershipTicket = 857,
+    ClientGetAppOwnershipTicketResponse = 858,
     ClientGamesPlayedWithDataBlob = 5410,
     ClientGetDepotDecryptionKey = 5438,
     ClientGetDepotDecryptionKeyResponse = 5439,

@@ -15,6 +15,15 @@ use crate::*;
 
 const STEAMID: u64 = 76561197960287930;
 
+/// An ownership ticket's shape: 40 bytes of fields, then a 128-byte signature.
+fn ownership_ticket() -> Vec<u8> {
+    let mut t = vec![0u8; 40 + 128];
+    t[0..4].copy_from_slice(&40u32.to_le_bytes());
+    t[8..16].copy_from_slice(&STEAMID.to_le_bytes());
+    t[16..20].copy_from_slice(&10u32.to_le_bytes());
+    t
+}
+
 /// Calls method `slot` of `object` as `fn(this, args...) -> ret`.
 macro_rules! call {
     ($object:expr, $slot:expr, fn($($ty:ty),*) -> $ret:ty $(, $arg:expr)*) => {{
@@ -88,6 +97,7 @@ fn game_sees_the_account_through_the_interfaces() {
         }],
         country: "CZ".into(),
         userdata: userdata.to_string_lossy().into_owned(),
+        ownership_ticket: ownership_ticket(),
     };
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -214,6 +224,40 @@ fn game_sees_the_account_through_the_interfaces() {
     assert_eq!(string(call!(utils, 4, fn() -> *const c_char)), "CZ");
     let friends = interface(c"SteamFriends017");
     assert_eq!(string(call!(friends, 0, fn() -> *const c_char)), "Player");
+
+    // STEAMAPPTICKET_INTERFACE_VERSION001: GetAppOwnershipTicketData 0, as Steam's DRM calls it.
+    let app_ticket = interface(c"STEAMAPPTICKET_INTERFACE_VERSION001");
+    let mut ticket = [0u8; 1024];
+    let (mut appid_at, mut steamid_at, mut signature_at, mut signature_size) = (0u32, 0u32, 0u32, 0u32);
+    let ticket_data = |appid: u32, size: u32, at: [*mut u32; 4], buf: *mut u8| {
+        call!(
+            app_ticket,
+            0,
+            fn(u32, *mut u8, u32, *mut u32, *mut u32, *mut u32, *mut u32) -> u32,
+            appid,
+            buf,
+            size,
+            at[0],
+            at[1],
+            at[2],
+            at[3]
+        )
+    };
+    let at = [
+        &mut appid_at as *mut u32,
+        &mut steamid_at,
+        &mut signature_at,
+        &mut signature_size,
+    ];
+    assert_eq!(ticket_data(10, 1024, at, ticket.as_mut_ptr()), 168);
+    assert_eq!(&ticket[..168], ownership_ticket());
+    assert_eq!((appid_at, steamid_at, signature_at, signature_size), (16, 8, 40, 128));
+    assert_eq!(
+        ticket_data(20, 1024, at, ticket.as_mut_ptr()),
+        0,
+        "another app's ticket"
+    );
+    assert_eq!(ticket_data(10, 100, at, ticket.as_mut_ptr()), 0, "too small a buffer");
 
     // The same version gives the same object.
     assert_eq!(interface(c"SteamFriends017"), friends);

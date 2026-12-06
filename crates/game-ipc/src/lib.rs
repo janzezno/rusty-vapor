@@ -94,6 +94,10 @@ pub struct Session {
     /// `<userdata>/<account id>/<appid>/local`, as with the official client.
     #[prost(string, tag = "10")]
     pub userdata: String,
+    /// Steam's ownership ticket for [`Session::appid`], as Steam sent it; empty
+    /// if rusty-vapor has none. Games wrapped in Steam's DRM check it.
+    #[prost(bytes = "vec", tag = "11")]
+    pub ownership_ticket: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -186,6 +190,7 @@ mod tests {
                 }],
                 country: "CZ".into(),
                 userdata: "/data/userdata".into(),
+                ownership_ticket: vec![1, 2, 3],
             })),
         };
         let mut buf = Vec::new();
