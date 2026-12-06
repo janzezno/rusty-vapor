@@ -1,0 +1,409 @@
+//! The library page: search, filters and the list of owned apps.
+
+use iced::widget::{
+    Id, button, center, checkbox, column, container, mouse_area, pick_list, progress_bar, row, scrollable, space, text,
+    text_input,
+};
+use iced::{Center, Color, Element, Fill};
+use steam_core::depots::Platform;
+use steam_core::games::{GameState, LaunchInfo};
+use steam_core::installer::InstallState;
+use steam_core::launch::{self, LaunchOption};
+use steam_core::{AppKind, OwnedApp};
+
+use crate::ui::{caps, hint, icon, icon_button, icon_label, page_title, seeded_color, tag};
+use crate::{App, Message, icons, theme};
+
+/// Fixed height of a library row, so only visible rows need to be built.
+pub const ROW_HEIGHT: f32 = 48.0;
+/// Extra rows built above and below the viewport.
+const OVERSCAN: usize = 4;
+const TILE: f32 = 32.0;
+
+pub fn list_id() -> Id {
+    Id::new("library")
+}
+
+impl App {
+    pub(crate) fn library_view(&self) -> Element<'_, Message> {
+        let apps = self.library.as_deref().map(Vec::as_slice).unwrap_or_default();
+
+        let what = if self.show_all { "items" } else { "games" };
+        let header = row![
+            page_title("Library", None),
+            space().width(Fill),
+            caps(&format!("{} {what}", self.visible.len())),
+        ]
+        .align_y(Center);
+
+        let tools = row![
+            text_input("Search your library", &self.filter)
+                .on_input(Message::FilterChanged)
+                .icon(text_input::Icon {
+                    font: theme::ICONS,
+                    code_point: icons::SEARCH,
+                    size: Some(15.into()),
+                    spacing: 10.0,
+                    side: text_input::Side::Left,
+                })
+                .padding([9, 12])
+                .size(14)
+                .style(theme::input),
+            checkbox(self.show_all)
+                .label("Tools, apps and DLC")
+                .text_size(theme::META)
+                .on_toggle(Message::ShowAllChanged),
+        ]
+        .spacing(16)
+        .align_y(Center);
+
+        let list: Element<'_, Message> = if self.visible.is_empty() {
+            center(
+                column![
+                    icon(icons::GAMEPAD, 40).style(theme::faint),
+                    text(if apps.is_empty() {
+                        "This account owns no games yet."
+                    } else {
+                        "Nothing matches."
+                    })
+                    .style(theme::muted),
+                ]
+                .spacing(12)
+                .align_x(Center),
+            )
+            .into()
+        } else {
+            self.virtual_list(apps)
+        };
+
+        column![header, tools, list]
+            .spacing(18)
+            .padding(iced::Padding {
+                top: 28.0,
+                right: 20.0,
+                bottom: 0.0,
+                left: 32.0,
+            })
+            .into()
+    }
+
+    /// Builds only the rows in view; spacers stand in for the rest so the
+    /// scrollbar still matches the full list.
+    fn virtual_list<'a>(&'a self, apps: &'a [OwnedApp]) -> Element<'a, Message> {
+        let total = self.visible.len();
+        let first = ((self.scroll_y / ROW_HEIGHT) as usize)
+            .saturating_sub(OVERSCAN)
+            .min(total);
+        let shown = (self.viewport_height / ROW_HEIGHT).ceil() as usize + 2 * OVERSCAN;
+        let end = (first + shown).min(total);
+
+        let rows = self.visible[first..end].iter().map(|&i| {
+            let app = &apps[i];
+            app_row(
+                app,
+                &RowState {
+                    install: self.installs.get(&app.appid),
+                    game: self.games.get(&app.appid),
+                    info: &self.launch_info,
+                    confirming: self.confirm_uninstall == Some(app.appid),
+                    hovered: self.hovered == Some(app.appid),
+                },
+            )
+        });
+        let content = column![space().height(first as f32 * ROW_HEIGHT)]
+            .extend(rows)
+            .push(space().height((total - end) as f32 * ROW_HEIGHT))
+            .padding(iced::Padding::default().right(12))
+            .width(Fill);
+
+        scrollable(content)
+            .id(list_id())
+            .on_scroll(Message::Scrolled)
+            .height(Fill)
+            .into()
+    }
+}
+
+/// What a library row shows besides the app itself.
+struct RowState<'a> {
+    install: Option<&'a InstallState>,
+    game: Option<&'a GameState>,
+    info: &'a LaunchInfo,
+    /// The row asks "Uninstall?".
+    confirming: bool,
+    hovered: bool,
+}
+
+fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
+    let kind = match app.kind {
+        AppKind::Game => None,
+        AppKind::Application => Some("App"),
+        AppKind::Tool => Some("Tool"),
+        AppKind::Demo => Some("Demo"),
+        AppKind::Dlc => Some("DLC"),
+        AppKind::Other => Some("Other"),
+    };
+    let installed = matches!(state.install, Some(InstallState::Installed { .. }));
+    let running = matches!(state.game, Some(GameState::Running));
+
+    let mut name = row![
+        text(&app.name)
+            .size(theme::BODY_SIZE)
+            .font(if installed { theme::MEDIUM } else { theme::BODY })
+            .style(if installed {
+                theme::colored(theme::TEXT)
+            } else {
+                theme::colored(theme::MUTED)
+            })
+            .wrapping(text::Wrapping::None)
+    ]
+    .spacing(8)
+    .align_y(Center);
+    if let Some(kind) = kind {
+        name = name.push(tag(kind, theme::MUTED));
+    }
+    if running {
+        name = name.push(tag("Running", theme::IN_GAME));
+    }
+
+    let line = container(
+        row![
+            letter_tile(app),
+            container(name).width(Fill).clip(true),
+            install_controls(app, state),
+        ]
+        .spacing(14)
+        .align_y(Center),
+    )
+    .height(ROW_HEIGHT)
+    .padding([0, 10])
+    .align_y(Center)
+    .style(theme::row_hover(state.hovered || state.confirming));
+
+    let id = app.appid;
+    mouse_area(line)
+        .on_enter(Message::Hover(id, true))
+        .on_exit(Message::Hover(id, false))
+        .into()
+}
+
+/// A small square standing in for the game's icon: its first letter on a
+/// colour picked from its app id.
+fn letter_tile(app: &OwnedApp) -> Element<'_, Message> {
+    let color = seeded_color(u64::from(app.appid));
+    let letter = app
+        .name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    container(text(letter).size(14).font(theme::BOLD))
+        .center(TILE)
+        .style(move |_| container::Style {
+            background: Some(color.into()),
+            border: iced::border::rounded(theme::RADIUS),
+            text_color: Some(Color::WHITE),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn small<'a>(content: impl Into<Element<'a, Message>>, message: Message) -> button::Button<'a, Message> {
+    button(content).padding([5, 12]).on_press(message)
+}
+
+fn note<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(12).style(theme::muted)
+}
+
+/// The install state and buttons at the end of a library row.
+fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
+    let id = app.appid;
+    let line =
+        |items: Vec<Element<'a, Message>>| -> Element<'a, Message> { row(items).spacing(8).align_y(Center).into() };
+
+    match state.install {
+        _ if state.confirming => line(vec![
+            note("Uninstall?").into(),
+            small(text("Uninstall").size(13), Message::Uninstall(id))
+                .style(theme::danger)
+                .into(),
+            small(text("Keep").size(13), Message::AskUninstall(None))
+                .style(theme::quiet)
+                .into(),
+        ]),
+        // DLC comes with its game.
+        None if app.kind == AppKind::Dlc => space().into(),
+        // Shown on hover only, so a long list of uninstalled games stays calm.
+        None if state.hovered => small(icon_label(icons::DOWNLOAD, "Install", 13), Message::Install(id))
+            .style(theme::primary)
+            .into(),
+        None => space().into(),
+        Some(InstallState::Queued) => line(vec![
+            note("Queued").into(),
+            icon_button(icons::X, "Cancel", Some(Message::Pause(id))),
+        ]),
+        Some(InstallState::Preparing) => line(vec![
+            note("Preparing…").into(),
+            icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
+        ]),
+        Some(InstallState::Downloading { done, total, rate }) => {
+            let percent = *done as f64 * 100.0 / (*total).max(1) as f64;
+            line(vec![
+                progress_bar(0.0..=100.0, percent as f32)
+                    .length(120)
+                    .girth(6)
+                    .style(theme::progress)
+                    .into(),
+                note(format!("{percent:.0}% · {}/s", human_size(*rate)))
+                    .width(110)
+                    .into(),
+                icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
+            ])
+        }
+        Some(InstallState::Paused(reason)) => line(vec![
+            note(reason.as_str()).into(),
+            small(icon_label(icons::DOWNLOAD, "Resume", 13), Message::Install(id))
+                .style(theme::primary)
+                .into(),
+            icon_button(icons::TRASH, "Uninstall", Some(Message::AskUninstall(Some(id)))),
+        ]),
+        Some(InstallState::Failed(reason)) => line(vec![
+            text(reason.as_str())
+                .size(12)
+                .style(theme::colored(theme::DANGER))
+                .into(),
+            small(icon_label(icons::REFRESH, "Retry", 13), Message::Install(id))
+                .style(theme::primary)
+                .into(),
+            icon_button(icons::TRASH, "Uninstall", Some(Message::AskUninstall(Some(id)))),
+        ]),
+        Some(InstallState::Installed {
+            update_available,
+            windows_build,
+        }) => game_controls(app, *update_available, *windows_build, state),
+    }
+}
+
+/// Controls for an installed game: play or stop, and what affects starting it.
+fn game_controls<'a>(
+    app: &'a OwnedApp,
+    update_available: bool,
+    windows_build: bool,
+    state: &RowState<'a>,
+) -> Element<'a, Message> {
+    let id = app.appid;
+    let mut r = row![].spacing(8).align_y(Center);
+
+    match state.game {
+        Some(GameState::Running) => {
+            return r
+                .push(small(icon_label(icons::STOP, "Stop", 13), Message::Stop(id)).style(theme::quiet))
+                .into();
+        }
+        Some(GameState::Stopping) => return r.push(note("Stopping…")).into(),
+        Some(GameState::Failed { note: short, details }) => {
+            r = r.push(hint(
+                row![
+                    icon(icons::ALERT, 13).style(theme::colored(theme::DANGER)),
+                    text(short).size(12).style(theme::colored(theme::DANGER)),
+                ]
+                .spacing(6)
+                .align_y(Center),
+                details,
+            ));
+        }
+        None => {}
+    }
+    if state.info.steamworks.contains(&id) && !state.info.has_shim {
+        r = r.push(hint(
+            tag("May need Steam", theme::WARNING),
+            "This game uses the Steamworks API, which needs a Steam client. rusty-vapor's stand-in \
+             (libsteamclient.so, built by `cargo build --release`) wasn't found next to the \
+             program, so the game may only start while the official client is running.",
+        ));
+    }
+
+    let platform = if windows_build {
+        Platform::Windows
+    } else {
+        Platform::current()
+    };
+    if windows_build {
+        r = r.push(tag("Windows", theme::ONLINE));
+        let tools = &state.info.compat_tools;
+        if platform != Platform::current() && !tools.is_empty() {
+            let selected = state.info.compat_choices.get(&id).or(tools.first()).cloned();
+            r = r.push(
+                pick_list(tools.clone(), selected, move |tool| Message::SetCompatTool(id, tool))
+                    .text_size(12)
+                    .padding([4, 8])
+                    .width(150)
+                    .style(theme::select),
+            );
+        }
+    }
+    if update_available {
+        r = r.push(small(icon_label(icons::REFRESH, "Update", 13), Message::Install(id)).style(theme::primary));
+    }
+
+    let options = launch::for_platform(&app.launch, platform);
+    match options.split_first() {
+        Some((first, rest)) => {
+            r = r.push(
+                small(
+                    icon_label(icons::PLAY, "Play", 13),
+                    Message::Launch(id, (*first).clone()),
+                )
+                .style(theme::play),
+            );
+            if !rest.is_empty() {
+                let others: Vec<Choice> = rest.iter().map(|o| Choice((*o).clone())).collect();
+                r = r.push(
+                    pick_list(others, None::<Choice>, move |c| Message::Launch(id, c.0))
+                        .placeholder("More…")
+                        .text_size(12)
+                        .padding([4, 8])
+                        .width(90)
+                        .style(theme::select),
+                );
+            }
+        }
+        None => r = r.push(hint(note("Can't start"), "Steam lists no way to start this build.")),
+    }
+    r.push(icon_button(
+        icons::TRASH,
+        "Uninstall",
+        Some(Message::AskUninstall(Some(id))),
+    ))
+    .into()
+}
+
+/// A launch option in the "More…" list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Choice(LaunchOption);
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.description.is_empty() && !self.0.arguments.is_empty() {
+            write!(f, "{} {}", self.0.executable, self.0.arguments)
+        } else {
+            f.write_str(self.0.label())
+        }
+    }
+}
+
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}

@@ -2,111 +2,131 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced::widget::{Id, button, column, container, image, pick_list, row, scrollable, text, text_input, tooltip};
-use iced::{Element, Fill, border};
+use iced::widget::{Id, button, column, container, pick_list, row, scrollable, space, text, text_input, tooltip};
+use iced::{Center, Element, Fill};
 use steam_core::chat::{ChatMessage, History, Sending};
 use steam_core::friends::{ChatView, FriendRow, FriendsView, Presence, Status};
 
-use crate::Message;
+use crate::ui::{avatar, caps, icon, icon_button, presence_color, status_color};
+use crate::{Message, icons, theme};
 
-const WIDTH: f32 = 260.0;
+const WIDTH: f32 = 290.0;
 /// Wider while a chat is open, so messages have room.
-const CHAT_WIDTH: f32 = 340.0;
-const AVATAR: f32 = 32.0;
-const BUBBLE_WIDTH: f32 = 250.0;
+const CHAT_WIDTH: f32 = 360.0;
+const AVATAR: f32 = 36.0;
+const BUBBLE_WIDTH: f32 = 260.0;
+/// Avatars shown in the collapsed friend requests row.
+const REQUEST_FACES: usize = 3;
 
 /// The chat's message field, to focus when a chat opens.
 pub fn chat_input_id() -> Id {
     Id::new("chat-input")
 }
 
-pub fn panel<'a>(view: &'a FriendsView, add_input: &'a str, chat_input: &'a str) -> Element<'a, Message> {
+pub fn panel<'a>(
+    view: &'a FriendsView,
+    add_input: &'a str,
+    chat_input: &'a str,
+    requests_open: bool,
+) -> Element<'a, Message> {
     if let Some(chat) = view
         .chat
         .as_ref()
         .filter(|_| view.online && view.status != Status::Offline)
     {
-        return container(chat_view(chat, chat_input))
-            .width(CHAT_WIDTH)
-            .height(Fill)
-            .padding(16)
-            .style(container::bordered_box)
-            .into();
+        return frame(chat_view(chat, chat_input), CHAT_WIDTH);
     }
-    let (name, avatar) = match &view.me {
+    let (name, picture) = match &view.me {
         Some((name, avatar)) => (name.as_str(), avatar.as_deref()),
         None => ("", None),
     };
     let me = row![
-        avatar_image(avatar, name),
+        avatar(picture, name, 42.0, Some(status_color(view.status)), false),
         column![
-            text(name).size(15),
+            text(name)
+                .size(theme::BODY_SIZE)
+                .font(theme::SEMIBOLD)
+                .wrapping(text::Wrapping::None),
             pick_list(Status::ALL, Some(view.status), Message::SetStatus)
-                .text_size(13)
-                .padding([2, 6]),
+                .text_size(12)
+                .padding([3, 8])
+                .style(theme::select),
         ]
         .spacing(4),
     ]
-    .spacing(10)
-    .align_y(iced::Center);
+    .spacing(12)
+    .align_y(Center);
+
+    let title = row![
+        text("Friends").size(theme::SECTION).font(theme::BOLD),
+        space().width(Fill),
+    ]
+    .align_y(Center);
 
     let body: Element<'a, Message> = if !view.online {
-        text("Friends show while you're signed in to Steam.")
-            .size(13)
-            .style(text::secondary)
-            .into()
+        quiet_note("Friends show while you're signed in to Steam.")
     } else if view.status == Status::Offline {
-        text("You're offline, so friends can't see you and Steam doesn't show what they do. Pick another status to see them.")
-            .size(13)
-            .style(text::secondary)
-            .into()
+        quiet_note(
+            "You're offline, so friends can't see you and Steam doesn't show what they do. Pick another status to see them.",
+        )
     } else {
         let now = now();
         let add = row![
             text_input("Friend code or profile link", add_input)
                 .on_input(Message::AddFriendInput)
                 .on_submit(Message::AddFriend)
+                .icon(text_input::Icon {
+                    font: theme::ICONS,
+                    code_point: icons::USER_PLUS,
+                    size: Some(14.into()),
+                    spacing: 8.0,
+                    side: text_input::Side::Left,
+                })
                 .size(13)
-                .padding(6),
-            button(text("Add").size(13))
-                .padding([6, 10])
+                .padding([7, 10])
+                .style(theme::input),
+            button(text("Add").size(13).font(theme::SEMIBOLD))
+                .padding([7, 12])
+                .style(theme::primary)
                 .on_press_maybe((!add_input.trim().is_empty()).then_some(Message::AddFriend)),
         ]
         .spacing(6);
         let mut top = column![add].spacing(6);
         if let Some(notice) = &view.notice {
-            top = top.push(text(notice).size(12).style(text::secondary));
+            top = top.push(text(notice).size(12).style(theme::muted));
         }
         let groups = [
             ("In game", Presence::InGame..=Presence::InGame),
             ("Online", Presence::Online..=Presence::Busy),
             ("Offline", Presence::Offline..=Presence::Offline),
         ];
-        let mut list = column![].spacing(4);
+        let mut list = column![].spacing(2);
         if !view.requests.is_empty() {
-            list = list.push(group_title("Friend requests", view.requests.len()));
-            list = list.extend(view.requests.iter().map(|f| {
-                request_row(
-                    f,
-                    row![
-                        small_button("Accept", button::primary, Message::AcceptFriend(f.steamid)),
-                        small_button("Ignore", button::secondary, Message::DeclineFriend(f.steamid)),
-                    ]
-                    .spacing(6),
-                )
-            }));
+            list = list.push(requests_summary(&view.requests, requests_open));
+            if requests_open {
+                list = list.extend(view.requests.iter().map(|f| {
+                    request_row(
+                        f,
+                        row![
+                            small_button("Accept", theme::primary, Message::AcceptFriend(f.steamid)),
+                            small_button("Ignore", theme::quiet, Message::DeclineFriend(f.steamid)),
+                        ]
+                        .spacing(6),
+                    )
+                }));
+            }
         }
         if !view.sent.is_empty() {
             list = list.push(group_title("Sent requests", view.sent.len()));
             list = list.extend(view.sent.iter().map(|f| {
                 request_row(
                     f,
-                    small_button("Cancel", button::secondary, Message::DeclineFriend(f.steamid)),
+                    small_button("Cancel", theme::quiet, Message::DeclineFriend(f.steamid)),
                 )
             }));
         }
         if view.friends.is_empty() {
-            list = list.push(text("No friends yet.").size(13).style(text::secondary));
+            list = list.push(quiet_note("No friends yet."));
         }
         for (title, presences) in groups {
             let members: Vec<&FriendRow> = view
@@ -120,21 +140,62 @@ pub fn panel<'a>(view: &'a FriendsView, add_input: &'a str, chat_input: &'a str)
             list = list.push(group_title(title, members.len()));
             list = list.extend(members.into_iter().map(|f| friend_row(f, now)));
         }
-        let list = scrollable(list.padding(iced::Padding::default().right(12))).height(Fill);
-        column![top, list].spacing(8).into()
+        let list = scrollable(list.padding(iced::Padding::default().right(10)))
+            .height(Fill)
+            .style(thin_scrollbar);
+        column![top, list].spacing(10).into()
     };
 
-    container(column![me, body].spacing(14))
-        .width(WIDTH)
-        .height(Fill)
-        .padding(16)
-        .style(container::bordered_box)
+    frame(column![me, separator(), title, body].spacing(14).into(), WIDTH)
+}
+
+/// The panel's box: the window colour, set off by a line on its left.
+fn frame<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
+    row![
+        container(space())
+            .width(1)
+            .height(Fill)
+            .style(|_| container::Style::default().background(theme::BORDER)),
+        container(content)
+            .width(Fill)
+            .height(Fill)
+            .padding([20, 16])
+            .style(theme::chrome),
+    ]
+    .width(width)
+    .into()
+}
+
+fn separator<'a>() -> Element<'a, Message> {
+    container(space())
+        .height(1)
+        .width(Fill)
+        .style(|_| container::Style::default().background(theme::BORDER))
         .into()
 }
 
+fn quiet_note<'a>(words: &'a str) -> Element<'a, Message> {
+    text(words).size(13).style(theme::muted).into()
+}
+
+fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut style = scrollable::default(theme, status);
+    for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
+        rail.background = None;
+        rail.border = iced::border::rounded(4);
+        rail.scroller.border = iced::border::rounded(4);
+    }
+    style
+}
+
 fn group_title<'a>(title: &str, count: usize) -> Element<'a, Message> {
-    container(text(format!("{title} ({count})")).size(12).style(text::secondary))
-        .padding([8, 0])
+    container(caps(&format!("{title} — {count}")))
+        .padding(iced::Padding {
+            top: 12.0,
+            bottom: 4.0,
+            left: 4.0,
+            right: 0.0,
+        })
         .into()
 }
 
@@ -143,123 +204,184 @@ fn small_button<'a>(
     style: fn(&iced::Theme, button::Status) -> button::Style,
     message: Message,
 ) -> Element<'a, Message> {
-    button(text(label).size(12))
-        .padding([2, 8])
+    button(text(label).size(12).font(theme::MEDIUM))
+        .padding([3, 10])
         .style(style)
         .on_press(message)
         .into()
 }
 
-/// A friend request: who, with its buttons under the name.
-fn request_row<'a>(friend: &'a FriendRow, actions: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    row![
-        avatar_image(friend.avatar.as_deref(), &friend.name),
+/// One line for all incoming requests: a few faces, who they are, and how
+/// many. Clicking shows each with its buttons.
+fn requests_summary(requests: &[FriendRow], open: bool) -> Element<'_, Message> {
+    let mut faces = row![].spacing(-8.0);
+    for friend in requests.iter().take(REQUEST_FACES) {
+        faces = faces.push(avatar(friend.avatar.as_deref(), &friend.name, 26.0, None, false));
+    }
+    let mut names: Vec<&str> = requests.iter().take(2).map(|f| f.name.as_str()).collect();
+    if requests.len() > 2 {
+        names.push("…");
+    }
+    let line = row![
+        faces,
         column![
-            text(&friend.name).size(14).wrapping(text::Wrapping::None),
-            actions.into()
+            text("Friend requests").size(14).font(theme::SEMIBOLD),
+            text(names.join(", "))
+                .size(12)
+                .style(theme::muted)
+                .wrapping(text::Wrapping::None),
         ]
-        .spacing(4),
+        .width(Fill),
+        container(text(requests.len()).size(theme::CAPS).font(theme::SEMIBOLD))
+            .padding([1, 7])
+            .style(theme::dot(theme::ACCENT)),
+        icon(
+            if open {
+                icons::CHEVRON_DOWN
+            } else {
+                icons::CHEVRON_RIGHT
+            },
+            14
+        )
+        .style(theme::muted),
     ]
     .spacing(10)
-    .align_y(iced::Center)
+    .align_y(Center);
+    button(line)
+        .padding([6, 6])
+        .width(Fill)
+        .style(theme::list_row)
+        .on_press(Message::ToggleRequests)
+        .into()
+}
+
+/// A friend request: who, with its buttons under the name.
+fn request_row<'a>(friend: &'a FriendRow, actions: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(
+        row![
+            avatar(friend.avatar.as_deref(), &friend.name, AVATAR, None, false),
+            column![
+                text(&friend.name)
+                    .size(14)
+                    .font(theme::MEDIUM)
+                    .wrapping(text::Wrapping::None),
+                actions.into()
+            ]
+            .spacing(4),
+        ]
+        .spacing(10)
+        .align_y(Center),
+    )
+    .padding([4, 6])
     .into()
 }
 
 /// What a friend is doing, in words, and its colour.
-fn detail(friend: &FriendRow, now: u64) -> (String, fn(&iced::Theme) -> text::Style) {
+fn detail(friend: &FriendRow, now: u64) -> (String, iced::Color) {
+    let color = presence_color(friend.presence);
     match friend.presence {
-        Presence::InGame => (
-            format!("Playing {}", friend.playing.as_deref().unwrap_or("a game")),
-            text::success,
-        ),
-        Presence::Online => ("Online".into(), text::primary),
-        Presence::Away => ("Away".into(), text::warning),
-        Presence::Busy => ("Busy".into(), text::warning),
+        Presence::InGame => (friend.playing.as_deref().unwrap_or("In a game").to_owned(), color),
+        Presence::Online => ("Online".into(), theme::MUTED),
+        Presence::Away => ("Away".into(), color),
+        Presence::Busy => ("Busy".into(), color),
         Presence::Offline => (
             friend
                 .last_seen
                 .map(|t| last_online(now, t))
                 .unwrap_or_else(|| "Offline".into()),
-            text::secondary,
+            theme::FAINT,
         ),
     }
 }
 
 /// A friend in the list. Clicking opens the chat.
 fn friend_row(friend: &FriendRow, now: u64) -> Element<'_, Message> {
-    let (detail, style) = detail(friend, now);
-    let name = text(&friend.name).size(14).wrapping(text::Wrapping::None);
+    let (detail, color) = detail(friend, now);
+    let offline = friend.presence == Presence::Offline;
+    let name = text(&friend.name)
+        .size(14)
+        .font(theme::MEDIUM)
+        .style(theme::colored(if offline { theme::MUTED } else { theme::TEXT }))
+        .wrapping(text::Wrapping::None);
     let name: Element<'_, Message> = match &friend.persona_name {
         Some(real) => tooltip(
             name,
-            container(text(real).size(13)).padding(6).style(container::rounded_box),
+            container(text(real).size(13)).padding([6, 10]).style(theme::tooltip),
             tooltip::Position::Bottom,
         )
         .into(),
         None => name.into(),
     };
     let mut line = row![
-        avatar_image(friend.avatar.as_deref(), &friend.name),
-        column![name, text(detail).size(12).style(style).wrapping(text::Wrapping::None)].width(Fill),
+        avatar(
+            friend.avatar.as_deref(),
+            &friend.name,
+            AVATAR,
+            Some(presence_color(friend.presence)),
+            offline,
+        ),
+        column![
+            name,
+            text(detail)
+                .size(12)
+                .style(theme::colored(color))
+                .wrapping(text::Wrapping::None)
+        ]
+        .spacing(1)
+        .width(Fill)
+        .clip(true),
     ]
     .spacing(10)
-    .align_y(iced::Center);
+    .align_y(Center);
     if friend.unread > 0 {
         line = line.push(unread_badge(friend.unread));
     }
     button(line)
-        .padding([2, 4])
+        .padding([5, 6])
         .width(Fill)
-        .style(row_style)
+        .style(theme::list_row)
         .on_press(Message::OpenChat(Some(friend.steamid)))
         .into()
 }
 
 /// The number of unread messages, in a small pill.
 fn unread_badge<'a>(count: u32) -> Element<'a, Message> {
-    container(text(count).size(11))
-        .padding([1, 6])
-        .style(|theme: &iced::Theme| container::Style {
-            border: border::rounded(8),
-            ..container::primary(theme)
-        })
+    container(text(count).size(theme::CAPS).font(theme::SEMIBOLD))
+        .padding([1, 7])
+        .style(theme::dot(theme::ACCENT))
         .into()
-}
-
-/// A list row that shows it can be clicked.
-fn row_style(theme: &iced::Theme, status: button::Status) -> button::Style {
-    let palette = theme.extended_palette();
-    let background = match status {
-        button::Status::Hovered | button::Status::Pressed => Some(palette.background.weak.color.into()),
-        _ => None,
-    };
-    button::Style {
-        background,
-        text_color: palette.background.base.text,
-        border: border::rounded(4),
-        ..button::Style::default()
-    }
 }
 
 /// An open chat: who, the conversation, and a field to write in.
 fn chat_view<'a>(chat: &'a ChatView, input: &'a str) -> Element<'a, Message> {
     let friend = &chat.friend;
-    let (detail, style) = detail(friend, now());
+    let (detail, color) = detail(friend, now());
     let header = row![
-        button(text("←").size(16))
-            .padding([2, 8])
-            .style(button::text)
-            .on_press(Message::OpenChat(None)),
-        avatar_image(friend.avatar.as_deref(), &friend.name),
+        icon_button(icons::ARROW_LEFT, "Back to friends", Some(Message::OpenChat(None))),
+        avatar(
+            friend.avatar.as_deref(),
+            &friend.name,
+            AVATAR,
+            Some(presence_color(friend.presence)),
+            false,
+        ),
         column![
-            text(&friend.name).size(15).wrapping(text::Wrapping::None),
-            text(detail).size(12).style(style).wrapping(text::Wrapping::None),
-        ],
+            text(&friend.name)
+                .size(15)
+                .font(theme::SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+            text(detail)
+                .size(12)
+                .style(theme::colored(color))
+                .wrapping(text::Wrapping::None),
+        ]
+        .width(Fill)
+        .clip(true),
     ]
-    .spacing(8)
-    .align_y(iced::Center);
+    .spacing(10)
+    .align_y(Center);
 
-    let note = |words: &'a str| text(words).size(12).style(text::secondary);
+    let note = |words: &'a str| text(words).size(12).style(theme::muted);
     let mut log = column![].spacing(6).width(Fill);
     match chat.history {
         History::Loading => log = log.push(note("Loading earlier messages…")),
@@ -270,9 +392,10 @@ fn chat_view<'a>(chat: &'a ChatView, input: &'a str) -> Element<'a, Message> {
         log = log.push(note("No messages yet."));
     }
     log = log.extend(chat.messages.iter().map(bubble));
-    let log = scrollable(log.padding(iced::Padding::default().right(12)))
+    let log = scrollable(log.padding(iced::Padding::default().right(10)))
         .anchor_bottom()
-        .height(Fill);
+        .height(Fill)
+        .style(thin_scrollbar);
 
     // The line stays, empty, so the field doesn't jump when it shows.
     let typing = text(if chat.typing {
@@ -281,7 +404,7 @@ fn chat_view<'a>(chat: &'a ChatView, input: &'a str) -> Element<'a, Message> {
         String::new()
     })
     .size(12)
-    .style(text::secondary);
+    .style(theme::muted);
 
     let can_send = !input.trim().is_empty();
     let compose = row![
@@ -290,14 +413,16 @@ fn chat_view<'a>(chat: &'a ChatView, input: &'a str) -> Element<'a, Message> {
             .on_input(Message::ChatInput)
             .on_submit(Message::SendChat)
             .size(14)
-            .padding(8),
-        button(text("Send").size(13))
-            .padding([8, 12])
+            .padding([9, 12])
+            .style(theme::input),
+        button(icon(icons::SEND, 16))
+            .padding([9, 12])
+            .style(theme::primary)
             .on_press_maybe(can_send.then_some(Message::SendChat)),
     ]
     .spacing(6);
 
-    column![header, log, typing, compose].spacing(8).into()
+    column![header, separator(), log, typing, compose].spacing(10).into()
 }
 
 /// One message: the player's on the right, the friend's on the left.
@@ -307,47 +432,16 @@ fn bubble(message: &ChatMessage) -> Element<'_, Message> {
     let mut body = column![words].spacing(2);
     match message.state {
         Sending::Done => {}
-        Sending::Pending(_) => body = body.push(text("Sending…").size(11).style(text::secondary)),
-        Sending::Failed => body = body.push(text("Not sent").size(11).style(text::danger)),
+        Sending::Pending(_) => body = body.push(text("Sending…").size(11).style(theme::muted)),
+        Sending::Failed => body = body.push(text("Not sent").size(11).style(theme::colored(theme::DANGER))),
     }
     let from_me = message.from_me;
     let bubble = container(body)
-        .padding([6, 10])
+        .padding([7, 12])
         .max_width(BUBBLE_WIDTH)
-        .style(move |theme: &iced::Theme| {
-            let base = if from_me {
-                container::primary(theme)
-            } else {
-                container::rounded_box(theme)
-            };
-            container::Style {
-                border: border::rounded(10),
-                ..base
-            }
-        });
+        .style(theme::bubble(from_me));
     let side = if from_me { iced::Right } else { iced::Left };
     container(bubble).width(Fill).align_x(side).into()
-}
-
-/// The avatar, or the first letter of the name until it is downloaded.
-fn avatar_image<'a>(path: Option<&std::path::Path>, name: &str) -> Element<'a, Message> {
-    match path {
-        Some(path) => image(image::Handle::from_path(path))
-            .width(AVATAR)
-            .height(AVATAR)
-            .into(),
-        None => {
-            let letter = name
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_default();
-            container(text(letter).size(14))
-                .center(AVATAR)
-                .style(container::secondary)
-                .into()
-        }
-    }
 }
 
 fn now() -> u64 {

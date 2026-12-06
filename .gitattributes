@@ -3,3 +3,6 @@
 # Vendored Steam protobuf schemas: keep them out of GitHub's language stats and
 # collapse them in diffs.
 crates/steam-proto/proto/** linguist-vendored linguist-generated
+
+# Bundled fonts.
+*.ttf binary

@@ -4,39 +4,46 @@
 //! keeps screen state, renders it, and turns button presses into commands.
 
 mod friends;
+mod icons;
+mod library;
+mod login;
+mod shell;
+mod theme;
+mod ui;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use iced::futures::SinkExt;
-use iced::widget::{
-    Id, button, center, checkbox, column, container, operation, pick_list, progress_bar, qr_code, row, scrollable,
-    space, text, text_input, tooltip,
-};
-use iced::{Element, Fill, Subscription, Task, Theme};
-use steam_core::depots::Platform;
+use iced::widget::{column, container, operation, qr_code, row, scrollable, text};
+use iced::{Element, Fill, Size, Subscription, Task};
+use shell::{Account, DownloadSummary, Page};
 use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::InstallState;
-use steam_core::launch::{self, LaunchOption};
+use steam_core::launch::LaunchOption;
 use steam_core::{AppKind, Command, CommandSender, OwnedApp, Update};
-
-/// Fixed height of a library row, so only visible rows need to be built.
-const ROW_HEIGHT: f32 = 34.0;
-/// Extra rows built above and below the viewport.
-const OVERSCAN: usize = 4;
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "warn,steam_core=info,steam_net=info".into()))
         .init();
 
-    iced::application(App::new, App::update, App::view)
+    let mut app = iced::application(App::new, App::update, App::view)
         .title("rusty-vapor")
         .subscription(App::subscription)
-        .theme(Theme::Dark)
-        .window_size((960.0, 680.0))
-        .run()
+        .theme(|_: &App| theme::theme())
+        .style(|_, theme| theme::app_style(theme))
+        .default_font(theme::BODY)
+        .window(iced::window::Settings {
+            size: Size::new(1280.0, 800.0),
+            min_size: Some(Size::new(960.0, 600.0)),
+            ..iced::window::Settings::default()
+        });
+    for font in theme::FONTS {
+        app = app.font(font);
+    }
+    app.run()
 }
 
 #[derive(Debug, Clone)]
@@ -62,7 +69,12 @@ enum Message {
     Launch(u32, LaunchOption),
     Stop(u32),
     SetCompatTool(u32, String),
+    Navigate(Page),
+    /// The pointer entered (`true`) or left a library row.
+    Hover(u32, bool),
     ToggleFriends,
+    /// Show or hide the incoming friend requests.
+    ToggleRequests,
     SetStatus(Status),
     AddFriendInput(String),
     AddFriend,
@@ -114,9 +126,13 @@ struct App {
     launch_info: Arc<LaunchInfo>,
     /// The app whose row asks "Uninstall?".
     confirm_uninstall: Option<u32>,
+    /// The library row under the pointer.
+    hovered: Option<u32>,
+    page: Page,
 
     friends: Arc<FriendsView>,
     show_friends: bool,
+    requests_open: bool,
     /// What is typed in the friends panel's "add friend" field.
     add_friend: String,
     /// What is typed in the open chat.
@@ -143,15 +159,14 @@ impl App {
             games: Arc::default(),
             launch_info: Arc::default(),
             confirm_uninstall: None,
+            hovered: None,
+            page: Page::Library,
             friends: Arc::default(),
             show_friends: true,
+            requests_open: false,
             add_friend: String::new(),
             chat_input: String::new(),
         }
-    }
-
-    fn library_id() -> Id {
-        Id::new("library")
     }
 
     fn send(&self, command: Command) {
@@ -189,6 +204,7 @@ impl App {
                 self.send(Command::Logout);
                 self.library = None;
                 self.signed_in_as = None;
+                self.page = Page::Library;
                 self.screen = Screen::Busy("Signing out…".into());
             }
             Message::FilterChanged(filter) => {
@@ -216,7 +232,23 @@ impl App {
                 appid,
                 tool: Some(tool),
             }),
+            Message::Navigate(page) => {
+                self.page = page;
+                self.hovered = None;
+                if page == Page::Library {
+                    // The list is rebuilt from the top when it comes back.
+                    return self.scroll_to_top();
+                }
+            }
+            Message::Hover(appid, true) => self.hovered = Some(appid),
+            Message::Hover(appid, false) => {
+                // Leaving one row can arrive after entering the next.
+                if self.hovered == Some(appid) {
+                    self.hovered = None;
+                }
+            }
             Message::ToggleFriends => self.show_friends = !self.show_friends,
+            Message::ToggleRequests => self.requests_open = !self.requests_open,
             Message::SetStatus(status) => self.send(Command::SetStatus(status)),
             Message::AddFriendInput(input) => self.add_friend = input,
             Message::AddFriend => {
@@ -335,7 +367,7 @@ impl App {
 
     fn scroll_to_top(&mut self) -> Task<Message> {
         self.scroll_y = 0.0;
-        operation::snap_to(Self::library_id(), scrollable::RelativeOffset::START)
+        operation::snap_to(library::list_id(), scrollable::RelativeOffset::START)
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -344,39 +376,28 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         let body = match &self.screen {
-            Screen::Busy(status) => center(text(status).size(18)).into(),
+            Screen::Busy(status) => login::busy(status),
             Screen::Login { error } => self.login_view(error.as_deref()),
             Screen::Code {
                 prompt,
                 mobile_approval,
                 error,
             } => self.code_view(prompt, *mobile_approval, error.as_deref()),
-            Screen::Waiting(status) => card(column![
-                text(status).size(18),
-                button("Cancel").style(button::secondary).on_press(Message::CancelLogin),
-            ]),
-            Screen::Qr(data) => {
-                let code: Element<'_, Message> = match data {
-                    Some(data) => qr_code(data).cell_size(6).into(),
-                    None => text("Could not draw the QR code.").into(),
-                };
-                card(column![
-                    text("Scan with the Steam mobile app").size(20),
-                    code,
-                    button("Use password instead")
-                        .style(button::secondary)
-                        .on_press(Message::CancelLogin),
-                ])
-            }
-            Screen::Library => self.library_view(),
+            Screen::Waiting(status) => login::waiting(status),
+            Screen::Qr(data) => login::qr(data.as_ref()),
+            Screen::Library => self.signed_in_view(),
         };
 
         match &self.banner {
             Some(banner) => column![
-                container(text(banner).size(14))
-                    .padding(8)
-                    .width(Fill)
-                    .style(container::danger),
+                container(
+                    row![ui::icon(icons::ALERT, 14), text(banner).size(theme::META)]
+                        .spacing(10)
+                        .align_y(iced::Center)
+                )
+                .padding([8, 16])
+                .width(Fill)
+                .style(theme::banner),
                 body,
             ]
             .into(),
@@ -384,373 +405,74 @@ impl App {
         }
     }
 
-    fn login_view<'a>(&'a self, error: Option<&'a str>) -> Element<'a, Message> {
-        let can_submit = !self.account.trim().is_empty() && !self.password.is_empty();
-        let mut form = column![
-            text("Sign in").size(26),
-            text_input("Account name", &self.account)
-                .on_input(Message::AccountChanged)
-                .on_submit(Message::SubmitLogin)
-                .padding(10),
-            text_input("Password", &self.password)
-                .secure(true)
-                .on_input(Message::PasswordChanged)
-                .on_submit(Message::SubmitLogin)
-                .padding(10),
-            button(text("Sign in").width(Fill).center())
-                .width(Fill)
-                .padding(10)
-                .on_press_maybe(can_submit.then_some(Message::SubmitLogin)),
-            button(text("Sign in with a QR code").width(Fill).center())
-                .width(Fill)
-                .padding(10)
-                .style(button::secondary)
-                .on_press(Message::UseQr),
-        ];
-        if let Some(error) = error {
-            form = form.push(text(error).style(text::danger));
-        }
-        card(form)
-    }
-
-    fn code_view<'a>(&'a self, prompt: &'a str, mobile_approval: bool, error: Option<&'a str>) -> Element<'a, Message> {
-        let mut form = column![
-            text("Steam Guard").size(26),
-            text(prompt),
-            text_input("Code", &self.code)
-                .on_input(Message::CodeChanged)
-                .on_submit(Message::SubmitCode)
-                .padding(10),
-            row![
-                button("Cancel").style(button::secondary).on_press(Message::CancelLogin),
-                space().width(Fill),
-                button("Continue").on_press_maybe((!self.code.trim().is_empty()).then_some(Message::SubmitCode)),
-            ],
-        ];
-        if mobile_approval {
-            form = form.push(text("Or approve the sign-in in the Steam mobile app.").size(14));
-        }
-        if let Some(error) = error {
-            form = form.push(text(error).style(text::danger));
-        }
-        card(form)
-    }
-
-    fn library_view(&self) -> Element<'_, Message> {
-        let apps = self.library.as_deref().map(Vec::as_slice).unwrap_or_default();
-        let unread: u32 = self.friends.friends.iter().map(|f| f.unread).sum();
-        let friends_label = if unread > 0 {
-            format!("Friends ({unread})")
-        } else {
-            "Friends".to_owned()
+    /// The rail, the current page, the friends panel and the status bar.
+    fn signed_in_view(&self) -> Element<'_, Message> {
+        let page = match self.page {
+            Page::Library => self.library_view(),
+            Page::Store => shell::store(),
+            Page::Downloads => shell::downloads(),
+            Page::Settings => shell::settings(),
         };
-        let header = row![
-            text("Library").size(26),
-            space().width(Fill),
-            text(self.signed_in_as.as_deref().unwrap_or_default()).size(14),
-            button(text(friends_label))
-                .style(if self.show_friends {
-                    button::primary
-                } else {
-                    button::secondary
-                })
-                .on_press(Message::ToggleFriends),
-            button("Sign out").style(button::secondary).on_press(Message::Logout),
-        ]
-        .spacing(12)
-        .align_y(iced::Center);
+        let page = container(page).width(Fill).height(Fill).style(theme::page);
 
-        let what = if self.show_all { "items" } else { "games" };
-        let tools = row![
-            text_input("Search", &self.filter)
-                .on_input(Message::FilterChanged)
-                .padding(8),
-            checkbox(self.show_all)
-                .label("Show tools, apps and DLC")
-                .on_toggle(Message::ShowAllChanged),
-            text(format!("{} {what}", self.visible.len())).size(14),
-        ]
-        .spacing(16)
-        .align_y(iced::Center);
-
-        let list: Element<'_, Message> = if self.visible.is_empty() {
-            center(text(if apps.is_empty() {
-                "This account owns no games yet."
-            } else {
-                "Nothing matches."
-            }))
-            .into()
-        } else {
-            self.virtual_list(apps)
+        let (name, avatar) = match &self.friends.me {
+            Some((name, avatar)) if !name.is_empty() => (name.as_str(), avatar.as_deref()),
+            _ => (self.signed_in_as.as_deref().unwrap_or_default(), None),
         };
+        let account = Account {
+            name,
+            avatar,
+            status: self.friends.status,
+        };
+        let busy = self
+            .installs
+            .values()
+            .filter(|s| {
+                matches!(
+                    s,
+                    InstallState::Queued | InstallState::Preparing | InstallState::Downloading { .. }
+                )
+            })
+            .count();
 
-        let library = column![header, tools, list].spacing(14).padding(20);
+        let mut middle = row![shell::rail(self.page, account, busy), page].height(Fill);
         if self.show_friends {
-            row![
-                library,
-                friends::panel(&self.friends, &self.add_friend, &self.chat_input)
-            ]
-            .into()
-        } else {
-            library.into()
+            middle = middle.push(friends::panel(
+                &self.friends,
+                &self.add_friend,
+                &self.chat_input,
+                self.requests_open,
+            ));
         }
-    }
-
-    /// Builds only the rows in view; spacers stand in for the rest so the
-    /// scrollbar still matches the full list.
-    fn virtual_list<'a>(&'a self, apps: &'a [OwnedApp]) -> Element<'a, Message> {
-        let total = self.visible.len();
-        let first = ((self.scroll_y / ROW_HEIGHT) as usize)
-            .saturating_sub(OVERSCAN)
-            .min(total);
-        let shown = (self.viewport_height / ROW_HEIGHT).ceil() as usize + 2 * OVERSCAN;
-        let end = (first + shown).min(total);
-
-        let rows = self.visible[first..end].iter().map(|&i| {
-            let app = &apps[i];
-            app_row(
-                app,
-                &RowState {
-                    install: self.installs.get(&app.appid),
-                    game: self.games.get(&app.appid),
-                    info: &self.launch_info,
-                    confirming: self.confirm_uninstall == Some(app.appid),
-                },
-            )
-        });
-        let content = column![space().height(first as f32 * ROW_HEIGHT)]
-            .extend(rows)
-            .push(space().height((total - end) as f32 * ROW_HEIGHT))
-            .width(Fill);
-
-        scrollable(content)
-            .id(Self::library_id())
-            .on_scroll(Message::Scrolled)
-            .height(Fill)
-            .into()
-    }
-}
-
-/// What a library row shows besides the app itself.
-struct RowState<'a> {
-    install: Option<&'a InstallState>,
-    game: Option<&'a GameState>,
-    info: &'a LaunchInfo,
-    /// The row asks "Uninstall?".
-    confirming: bool,
-}
-
-fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
-    let kind = match app.kind {
-        AppKind::Game => "",
-        AppKind::Application => "App",
-        AppKind::Tool => "Tool",
-        AppKind::Demo => "Demo",
-        AppKind::Dlc => "DLC",
-        AppKind::Other => "Other",
-    };
-    container(
-        row![
-            text(&app.name).size(15).width(Fill),
-            text(kind).size(12),
-            text(app.appid).size(12).width(80).align_x(iced::Right),
-            install_controls(app, state),
+        let unread: u32 = self.friends.friends.iter().map(|f| f.unread).sum();
+        column![
+            middle,
+            shell::status_bar(self.download_summary(), unread, self.show_friends)
         ]
-        .spacing(12)
-        .align_y(iced::Center),
-    )
-    .height(ROW_HEIGHT)
-    .padding([0, 10])
-    .align_y(iced::Center)
-    .into()
-}
-
-/// The install state and buttons at the end of a library row.
-fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
-    let id = app.appid;
-    let confirming = state.confirming;
-    let small = |label: &'a str, message: Message| button(text(label).size(13)).padding([3, 10]).on_press(message);
-    let quiet = |label: &'a str, message: Message| small(label, message).style(button::secondary);
-    let note = |s: String| text(s).size(12);
-
-    let controls: Element<'a, Message> = match state.install {
-        _ if confirming => row![
-            note("Uninstall?".into()),
-            small("Yes", Message::Uninstall(id)).style(button::danger),
-            quiet("No", Message::AskUninstall(None)),
-        ]
-        .spacing(8)
-        .align_y(iced::Center)
-        .into(),
-        // DLC comes with its game.
-        None if app.kind == AppKind::Dlc => space().into(),
-        None => small("Install", Message::Install(id)).into(),
-        Some(InstallState::Queued) => row![note("Queued".into()), quiet("Cancel", Message::Pause(id))]
-            .spacing(8)
-            .align_y(iced::Center)
-            .into(),
-        Some(InstallState::Preparing) => row![note("Preparing…".into()), quiet("Pause", Message::Pause(id))]
-            .spacing(8)
-            .align_y(iced::Center)
-            .into(),
-        Some(InstallState::Downloading { done, total, rate }) => {
-            let percent = *done as f64 * 100.0 / (*total).max(1) as f64;
-            row![
-                progress_bar(0.0..=100.0, percent as f32).length(110).girth(6),
-                note(format!("{percent:.0}% · {}/s", human_size(*rate))).width(110),
-                quiet("Pause", Message::Pause(id)),
-            ]
-            .spacing(8)
-            .align_y(iced::Center)
-            .into()
-        }
-        Some(InstallState::Paused(reason)) => row![
-            note(reason.clone()),
-            small("Resume", Message::Install(id)),
-            quiet("Uninstall", Message::AskUninstall(Some(id))),
-        ]
-        .spacing(8)
-        .align_y(iced::Center)
-        .into(),
-        Some(InstallState::Failed(reason)) => row![
-            note(reason.clone()).style(text::danger),
-            small("Retry", Message::Install(id)),
-            quiet("Uninstall", Message::AskUninstall(Some(id))),
-        ]
-        .spacing(8)
-        .align_y(iced::Center)
-        .into(),
-        Some(InstallState::Installed {
-            update_available,
-            windows_build,
-        }) => game_controls(app, *update_available, *windows_build, state),
-    };
-    controls
-}
-
-/// Controls for an installed game: play or stop, and what affects starting it.
-fn game_controls<'a>(
-    app: &'a OwnedApp,
-    update_available: bool,
-    windows_build: bool,
-    state: &RowState<'a>,
-) -> Element<'a, Message> {
-    let id = app.appid;
-    let small = |label: &'a str, message: Message| button(text(label).size(13)).padding([3, 10]).on_press(message);
-    let quiet = |label: &'a str, message: Message| small(label, message).style(button::secondary);
-    let note = |s: &'a str| text(s).size(12);
-    let mut r = row![].spacing(8).align_y(iced::Center);
-
-    match state.game {
-        Some(GameState::Running) => return r.push(note("Running")).push(quiet("Stop", Message::Stop(id))).into(),
-        Some(GameState::Stopping) => return r.push(note("Stopping…")).into(),
-        Some(GameState::Failed { note: short, details }) => {
-            r = r.push(hint(text(short).size(12).style(text::danger), details));
-        }
-        None => {}
-    }
-    if state.info.steamworks.contains(&id) && !state.info.has_shim {
-        r = r.push(hint(
-            note("May need Steam"),
-            "This game uses the Steamworks API, which needs a Steam client. rusty-vapor's stand-in \
-             (libsteamclient.so, built by `cargo build --release`) wasn't found next to the \
-             program, so the game may only start while the official client is running.",
-        ));
+        .into()
     }
 
-    let platform = if windows_build {
-        Platform::Windows
-    } else {
-        Platform::current()
-    };
-    if windows_build {
-        r = r.push(note("Windows version"));
-        let tools = &state.info.compat_tools;
-        if platform != Platform::current() && !tools.is_empty() {
-            let selected = state.info.compat_choices.get(&id).or(tools.first()).cloned();
-            r = r.push(
-                pick_list(tools.clone(), selected, move |tool| Message::SetCompatTool(id, tool))
-                    .text_size(12)
-                    .padding([3, 8])
-                    .width(150),
-            );
-        }
+    /// The download to show in the status bar, and how many wait behind it.
+    fn download_summary(&self) -> DownloadSummary<'_> {
+        let name = |appid: u32| {
+            self.library
+                .as_deref()
+                .and_then(|apps| apps.iter().find(|a| a.appid == appid))
+                .map_or("a game", |a| a.name.as_str())
+        };
+        let active = self
+            .installs
+            .iter()
+            .find(|(_, s)| matches!(s, InstallState::Downloading { .. }))
+            .or_else(|| self.installs.iter().find(|(_, s)| matches!(s, InstallState::Preparing)))
+            .map(|(&appid, state)| (name(appid), state));
+        let queued = self
+            .installs
+            .values()
+            .filter(|s| matches!(s, InstallState::Queued))
+            .count();
+        DownloadSummary { active, queued }
     }
-    if update_available {
-        r = r.push(small("Update", Message::Install(id)));
-    }
-
-    let options = launch::for_platform(&app.launch, platform);
-    match options.split_first() {
-        Some((first, rest)) => {
-            r = r.push(small("Play", Message::Launch(id, (*first).clone())));
-            if !rest.is_empty() {
-                let others: Vec<Choice> = rest.iter().map(|o| Choice((*o).clone())).collect();
-                r = r.push(
-                    pick_list(others, None::<Choice>, move |c| Message::Launch(id, c.0))
-                        .placeholder("More…")
-                        .text_size(12)
-                        .padding([3, 8])
-                        .width(90),
-                );
-            }
-        }
-        None => r = r.push(hint(note("Can't start"), "Steam lists no way to start this build.")),
-    }
-    r.push(quiet("Uninstall", Message::AskUninstall(Some(id)))).into()
-}
-
-/// A launch option in the "More…" list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Choice(LaunchOption);
-
-impl std::fmt::Display for Choice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.0.description.is_empty() && !self.0.arguments.is_empty() {
-            write!(f, "{} {}", self.0.executable, self.0.arguments)
-        } else {
-            f.write_str(self.0.label())
-        }
-    }
-}
-
-/// `content` with `details` shown on hover.
-fn hint<'a>(content: impl Into<Element<'a, Message>>, details: &'a str) -> Element<'a, Message> {
-    tooltip(
-        content,
-        container(text(details).size(13))
-            .padding(8)
-            .max_width(360)
-            .style(container::rounded_box),
-        tooltip::Position::Top,
-    )
-    .into()
-}
-
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
-/// A centered, fixed-width panel for the sign-in screens.
-fn card<'a>(content: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
-    center(
-        container(content.spacing(14).align_x(iced::Center))
-            .width(380)
-            .padding(24)
-            .style(container::rounded_box),
-    )
-    .into()
 }
 
 /// Whether the window gained or lost focus, for chat notifications.

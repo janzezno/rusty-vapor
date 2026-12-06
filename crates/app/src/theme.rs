@@ -1,0 +1,414 @@
+//! Colours, fonts and widget styles. Other modules use these instead of
+//! naming colours themselves, so the look stays in one place.
+
+use std::f32::consts::PI;
+use std::sync::LazyLock;
+
+use iced::theme::{Palette, palette};
+use iced::widget::{button, container, pick_list, progress_bar, text, text_input};
+use iced::{Background, Color, Font, Gradient, Shadow, Theme, Vector, border, font, gradient};
+
+const fn hex(rgb: u32) -> Color {
+    Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+/// The window and the nav rail.
+pub const BG: Color = hex(0x0f0d17);
+/// The top of a page; it fades into `SURFACE_LOW`.
+pub const SURFACE: Color = hex(0x1b1726);
+pub const SURFACE_LOW: Color = hex(0x15121e);
+/// Cards, inputs and anything that sits on a page.
+pub const RAISED: Color = hex(0x262137);
+pub const RAISED_HOVER: Color = hex(0x312a47);
+pub const BORDER: Color = hex(0x352f4d);
+pub const TEXT: Color = hex(0xeceaf3);
+pub const MUTED: Color = hex(0x9c97b3);
+pub const FAINT: Color = hex(0x6b6683);
+pub const ACCENT: Color = hex(0x8b5cf6);
+pub const ACCENT_HOVER: Color = hex(0xa78bfa);
+pub const ACCENT_PRESSED: Color = hex(0x6d28d9);
+const PLAY_FROM: Color = hex(0x7c3aed);
+const PLAY_TO: Color = hex(0xa855f7);
+pub const IN_GAME: Color = hex(0x86efac);
+pub const ONLINE: Color = hex(0x7dd3fc);
+pub const WARNING: Color = hex(0xfbbf24);
+pub const DANGER: Color = hex(0xf87171);
+
+pub const RADIUS: f32 = 6.0;
+pub const PANEL_RADIUS: f32 = 10.0;
+
+/// Type scale.
+pub const TITLE: f32 = 28.0;
+pub const SECTION: f32 = 20.0;
+pub const BODY_SIZE: f32 = 15.0;
+pub const META: f32 = 13.0;
+pub const CAPS: f32 = 11.0;
+
+/// The fonts to load at start-up: Inter in four weights, and the icons.
+pub const FONTS: [&[u8]; 5] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    include_bytes!("../assets/fonts/lucide.ttf"),
+];
+
+pub const BODY: Font = Font::with_name("Inter");
+pub const MEDIUM: Font = Font {
+    weight: font::Weight::Medium,
+    ..BODY
+};
+pub const SEMIBOLD: Font = Font {
+    weight: font::Weight::Semibold,
+    ..BODY
+};
+pub const BOLD: Font = Font {
+    weight: font::Weight::Bold,
+    ..BODY
+};
+pub const ICONS: Font = Font::with_name("lucide");
+
+static THEME: LazyLock<Theme> = LazyLock::new(|| {
+    let palette = Palette {
+        background: SURFACE,
+        text: TEXT,
+        primary: ACCENT,
+        success: IN_GAME,
+        warning: WARNING,
+        danger: DANGER,
+    };
+    Theme::custom_with_fn("rusty-vapor", palette, |palette| {
+        let mut extended = palette::Extended::generate(palette);
+        // Built-in styles (scrollbars, checkboxes, menus) read these.
+        extended.background.weak = palette::Pair::new(RAISED, TEXT);
+        extended.background.strong = palette::Pair::new(BORDER, TEXT);
+        extended.primary.base = palette::Pair::new(ACCENT, Color::WHITE);
+        extended.primary.strong = palette::Pair::new(ACCENT_HOVER, Color::WHITE);
+        extended.primary.weak = palette::Pair::new(ACCENT_PRESSED, Color::WHITE);
+        extended
+    })
+});
+
+pub fn theme() -> Theme {
+    THEME.clone()
+}
+
+/// The window behind everything.
+pub fn app_style(_theme: &Theme) -> iced::theme::Style {
+    iced::theme::Style {
+        background_color: BG,
+        text_color: TEXT,
+    }
+}
+
+fn vertical(from: Color, to: Color) -> Background {
+    // In iced an angle of π runs top to bottom.
+    Background::Gradient(Gradient::Linear(
+        gradient::Linear::new(PI).add_stop(0.0, from).add_stop(1.0, to),
+    ))
+}
+
+// Containers.
+
+/// A page: a slight fade from top to bottom, like the official client.
+pub fn page(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(vertical(SURFACE, SURFACE_LOW)),
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
+/// The nav rail, the status bar and the friends panel.
+pub fn chrome(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(BG.into()),
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
+/// Something raised off the page: a card or a panel.
+pub fn card(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(RAISED.into()),
+        border: border::rounded(PANEL_RADIUS).color(BORDER).width(1),
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
+/// The sign-in card: raised, with a soft purple glow.
+pub fn login_card(theme: &Theme) -> container::Style {
+    container::Style {
+        shadow: Shadow {
+            color: Color { a: 0.35, ..ACCENT },
+            offset: Vector::new(0.0, 12.0),
+            blur_radius: 48.0,
+        },
+        ..card(theme)
+    }
+}
+
+/// Behind the sign-in screens: deep purple fading into the window colour.
+pub fn login_backdrop(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(
+            gradient::Linear::new(PI * 0.75)
+                .add_stop(0.0, hex(0x2a1650))
+                .add_stop(0.55, SURFACE_LOW)
+                .add_stop(1.0, BG),
+        ))),
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
+/// A box for things that aren't built yet: dashed in spirit, quiet in colour.
+pub fn placeholder(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color { a: 0.4, ..RAISED }.into()),
+        border: border::rounded(PANEL_RADIUS).color(BORDER).width(1),
+        text_color: Some(MUTED),
+        ..container::Style::default()
+    }
+}
+
+/// A small rounded label, such as "Coming later" or "Windows".
+pub fn pill(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Color { a: 0.16, ..color }.into()),
+        border: border::rounded(999),
+        text_color: Some(color),
+        ..container::Style::default()
+    }
+}
+
+/// A filled circle, for status dots and unread counts.
+pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(color.into()),
+        border: border::rounded(999).color(BG).width(2),
+        text_color: Some(Color::WHITE),
+        ..container::Style::default()
+    }
+}
+
+/// The danger banner at the top of the window.
+pub fn banner(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(hex(0x4c1d2a).into()),
+        text_color: Some(hex(0xfecdd3)),
+        ..container::Style::default()
+    }
+}
+
+/// A row that is hovered.
+pub fn row_hover(hovered: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: hovered.then(|| Color { a: 0.6, ..RAISED }.into()),
+        border: border::rounded(RADIUS),
+        ..container::Style::default()
+    }
+}
+
+/// A chat bubble.
+pub fn bubble(from_me: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(if from_me { ACCENT_PRESSED } else { RAISED }.into()),
+        border: border::rounded(12),
+        text_color: Some(TEXT),
+        ..container::Style::default()
+    }
+}
+
+/// A tooltip.
+pub fn tooltip(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(hex(0x0b0a12).into()),
+        border: border::rounded(RADIUS).color(BORDER).width(1),
+        text_color: Some(TEXT),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 12.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+// Buttons.
+
+fn filled(background: Background, text_color: Color, status: button::Status) -> button::Style {
+    let mut style = button::Style {
+        background: Some(background),
+        text_color,
+        border: border::rounded(RADIUS),
+        ..button::Style::default()
+    };
+    if status == button::Status::Disabled {
+        style.background = Some(Color { a: 0.5, ..RAISED }.into());
+        style.text_color = FAINT;
+    }
+    style
+}
+
+/// The main action: accent purple.
+pub fn primary(_theme: &Theme, status: button::Status) -> button::Style {
+    let color = match status {
+        button::Status::Hovered => ACCENT_HOVER,
+        button::Status::Pressed => ACCENT_PRESSED,
+        _ => ACCENT,
+    };
+    filled(color.into(), Color::WHITE, status)
+}
+
+/// Play: the one button that stands out most, with a gradient.
+pub fn play(_theme: &Theme, status: button::Status) -> button::Style {
+    let (from, to) = match status {
+        button::Status::Hovered => (ACCENT, hex(0xc084fc)),
+        button::Status::Pressed => (ACCENT_PRESSED, PLAY_FROM),
+        _ => (PLAY_FROM, PLAY_TO),
+    };
+    let background = Background::Gradient(Gradient::Linear(
+        gradient::Linear::new(PI / 2.0).add_stop(0.0, from).add_stop(1.0, to),
+    ));
+    button::Style {
+        shadow: Shadow {
+            color: Color { a: 0.35, ..ACCENT },
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 10.0,
+        },
+        ..filled(background, Color::WHITE, status)
+    }
+}
+
+/// A secondary action on a raised background.
+pub fn quiet(_theme: &Theme, status: button::Status) -> button::Style {
+    let color = match status {
+        button::Status::Hovered | button::Status::Pressed => RAISED_HOVER,
+        _ => RAISED,
+    };
+    filled(color.into(), TEXT, status)
+}
+
+/// No background until hovered: icon buttons and links.
+pub fn ghost(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color) = match status {
+        button::Status::Hovered => (Some(RAISED.into()), TEXT),
+        button::Status::Pressed => (Some(RAISED_HOVER.into()), TEXT),
+        button::Status::Disabled => (None, FAINT),
+        button::Status::Active => (None, MUTED),
+    };
+    button::Style {
+        background,
+        text_color,
+        border: border::rounded(RADIUS),
+        ..button::Style::default()
+    }
+}
+
+/// Something that can't be undone.
+pub fn danger(_theme: &Theme, status: button::Status) -> button::Style {
+    let color = match status {
+        button::Status::Hovered | button::Status::Pressed => hex(0xef4444),
+        _ => hex(0xdc2626),
+    };
+    filled(color.into(), Color::WHITE, status)
+}
+
+/// An entry in the nav rail.
+pub fn nav(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if selected {
+            Some(Color { a: 0.18, ..ACCENT }.into())
+        } else if hovered {
+            Some(RAISED.into())
+        } else {
+            None
+        };
+        button::Style {
+            background,
+            text_color: if selected {
+                ACCENT_HOVER
+            } else if hovered {
+                TEXT
+            } else {
+                MUTED
+            },
+            border: border::rounded(RADIUS),
+            ..button::Style::default()
+        }
+    }
+}
+
+/// A clickable list row (friends): shows it can be clicked.
+pub fn list_row(_theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => Some(RAISED.into()),
+        _ => None,
+    };
+    button::Style {
+        background,
+        text_color: TEXT,
+        border: border::rounded(RADIUS),
+        ..button::Style::default()
+    }
+}
+
+// Inputs.
+
+pub fn input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let border_color = match status {
+        text_input::Status::Focused { .. } => ACCENT,
+        text_input::Status::Hovered => hex(0x4a4366),
+        _ => BORDER,
+    };
+    text_input::Style {
+        background: RAISED.into(),
+        border: border::rounded(RADIUS).color(border_color).width(1),
+        icon: MUTED,
+        placeholder: FAINT,
+        value: TEXT,
+        selection: Color { a: 0.4, ..ACCENT },
+    }
+}
+
+pub fn select(_theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let border_color = match status {
+        pick_list::Status::Opened { .. } => ACCENT,
+        pick_list::Status::Hovered => hex(0x4a4366),
+        pick_list::Status::Active => BORDER,
+    };
+    pick_list::Style {
+        text_color: TEXT,
+        placeholder_color: MUTED,
+        handle_color: MUTED,
+        background: RAISED.into(),
+        border: border::rounded(RADIUS).color(border_color).width(1),
+    }
+}
+
+/// A progress bar in the accent colour.
+pub fn progress(_theme: &Theme) -> progress_bar::Style {
+    progress_bar::Style {
+        background: BORDER.into(),
+        bar: ACCENT.into(),
+        border: border::rounded(999),
+    }
+}
+
+// Text.
+
+pub fn muted(_theme: &Theme) -> text::Style {
+    text::Style { color: Some(MUTED) }
+}
+
+pub fn faint(_theme: &Theme) -> text::Style {
+    text::Style { color: Some(FAINT) }
+}
+
+pub fn colored(color: Color) -> impl Fn(&Theme) -> text::Style {
+    move |_| text::Style { color: Some(color) }
+}

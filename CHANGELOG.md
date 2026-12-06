@@ -75,5 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The saved login is stored in the OS keyring under `rusty-vapor` instead of
   `amazing-steam`. An existing login is moved over automatically on first start.
+- New look: a dark theme with a purple accent, the Inter typeface and Lucide
+  icons (both bundled under `crates/app/assets/fonts`, with their licences). A
+  nav rail on the left switches between Library, Store, Downloads and Settings
+  (the last three are placeholders for now), and a status bar at the bottom
+  shows the current download and opens the friends panel. Library rows show a
+  game's actions in place of plain buttons, with Install appearing on hover.
+  The friends panel shows status dots on avatars, and incoming friend requests
+  fold into one row. The sign-in screens were redone to match.
 
 [Unreleased]: https://github.com/janzezno/rusty-vapor/commits/main
