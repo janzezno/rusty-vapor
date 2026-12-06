@@ -1,14 +1,14 @@
 //! The frame around every page once signed in: the nav rail on the left and
-//! the status bar along the bottom. Also the pages that aren't built yet.
+//! the status bar along the bottom.
 
 use std::path::Path;
 
-use iced::widget::{button, column, container, progress_bar, row, scrollable, space, text};
+use iced::widget::{button, column, container, progress_bar, row, space, text};
 use iced::{Center, Color, Element, Fill};
 use steam_core::friends::Status;
 use steam_core::installer::InstallState;
 
-use crate::ui::{avatar, icon, icon_button, page_title, placeholder, status_color};
+use crate::ui::{avatar, icon, icon_button, status_color};
 use crate::{Message, icons, theme};
 
 const RAIL_WIDTH: f32 = 208.0;
@@ -193,66 +193,4 @@ pub fn status_bar<'a>(downloads: DownloadSummary<'a>, unread: u32, friends_open:
             ..container::Style::default()
         })
         .into()
-}
-
-/// A page that is all placeholders for now.
-pub fn stub<'a>(title: &'a str, subtitle: &'a str, blocks: Vec<(char, &'a str, &'a str)>) -> Element<'a, Message> {
-    let blocks = column(
-        blocks
-            .into_iter()
-            .map(|(code, title, blurb)| placeholder(code, title, blurb)),
-    )
-    .spacing(12);
-    scrollable(
-        column![page_title(title, Some(subtitle.to_owned())), blocks]
-            .spacing(24)
-            .padding([28, 32])
-            .max_width(900),
-    )
-    .height(Fill)
-    .into()
-}
-
-pub fn store<'a>() -> Element<'a, Message> {
-    stub(
-        "Store",
-        "Browsing and buying games",
-        vec![
-            (icons::SPARKLES, "Featured", "A banner of featured games and sales."),
-            (icons::STORE, "Browse", "Shelves of new, popular and recommended games."),
-            (icons::HEART, "Wishlist", "Games you've saved for later."),
-        ],
-    )
-}
-
-pub fn downloads<'a>() -> Element<'a, Message> {
-    stub(
-        "Downloads",
-        "What's downloading and what's next",
-        vec![
-            (icons::GAUGE, "Speed", "A graph of the download speed."),
-            (
-                icons::DOWNLOAD,
-                "Queue",
-                "Every queued, paused and finished download, with controls.",
-            ),
-        ],
-    )
-}
-
-pub fn settings<'a>() -> Element<'a, Message> {
-    stub(
-        "Settings",
-        "How rusty-vapor works on this computer",
-        vec![
-            (icons::HARD_DRIVE, "Library folders", "Where games are installed."),
-            (
-                icons::CPU,
-                "Compatibility",
-                "The Proton version Windows games start with.",
-            ),
-            (icons::DOWNLOAD, "Downloads", "Bandwidth limits and download times."),
-            (icons::SPARKLES, "Appearance", "Accent colour and the library's look."),
-        ],
-    )
 }

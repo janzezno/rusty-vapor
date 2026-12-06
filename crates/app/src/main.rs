@@ -3,13 +3,16 @@
 //! All network work happens in the `steam-core` client task. This file only
 //! keeps screen state, renders it, and turns button presses into commands.
 
+mod downloads;
 mod friends;
 mod game;
 mod grid;
 mod icons;
 mod library;
 mod login;
+mod settings;
 mod shell;
+mod store;
 mod theme;
 mod ui;
 
@@ -146,6 +149,8 @@ struct App {
     /// Pictures already asked for, so each is asked for once.
     art_requested: HashSet<(u32, ArtKind)>,
     page: Page,
+    /// Apps whose download finished since the app started, oldest first.
+    finished: Vec<u32>,
 
     friends: Arc<FriendsView>,
     show_friends: bool,
@@ -185,6 +190,7 @@ impl App {
             art: Arc::default(),
             art_requested: HashSet::new(),
             page: Page::Library,
+            finished: Vec::new(),
             friends: Arc::default(),
             show_friends: true,
             requests_open: false,
@@ -274,21 +280,16 @@ impl App {
                 self.page = Page::Game(appid);
                 self.hovered = None;
                 self.confirm_uninstall = None;
-                let wanted: Vec<_> = [ArtKind::Hero, ArtKind::Logo, ArtKind::Cover]
-                    .into_iter()
-                    .map(|kind| (appid, kind))
-                    .filter(|id| !self.art.contains_key(id) && self.art_requested.insert(*id))
-                    .collect();
-                if !wanted.is_empty() {
-                    self.send(Command::WantArt(wanted));
-                }
+                self.want_these([ArtKind::Hero, ArtKind::Logo, ArtKind::Cover].map(|kind| (appid, kind)));
             }
             Message::Navigate(page) => {
                 self.page = page;
                 self.hovered = None;
-                if page == Page::Library {
+                match page {
                     // The list is rebuilt from the top when it comes back.
-                    return self.scroll_to_top();
+                    Page::Library => return self.scroll_to_top(),
+                    Page::Downloads => self.want_these(self.downloads_art()),
+                    _ => {}
                 }
             }
             Message::Hover(appid, spot, true) => self.hovered = Some((appid, spot)),
@@ -388,7 +389,17 @@ impl App {
                 self.want_art();
             }
             Update::Installs(installs) => {
+                for (appid, state) in installs.iter() {
+                    let was_busy = self.installs.get(appid).is_some_and(downloads::in_progress);
+                    if was_busy && matches!(state, InstallState::Installed { .. }) {
+                        self.finished.retain(|id| id != appid);
+                        self.finished.push(*appid);
+                    }
+                }
                 self.installs = installs;
+                if self.page == Page::Downloads {
+                    self.want_these(self.downloads_art());
+                }
                 if self.set_installed() {
                     self.update_visible();
                     self.want_art();
@@ -455,9 +466,9 @@ impl App {
         let page = match self.page {
             Page::Library => self.library_view(),
             Page::Game(appid) => self.game_view(appid),
-            Page::Store => shell::store(),
-            Page::Downloads => shell::downloads(),
-            Page::Settings => shell::settings(),
+            Page::Store => store::view(),
+            Page::Downloads => self.downloads_view(),
+            Page::Settings => self.settings_view(),
         };
         let page = container(page).width(Fill).height(Fill).style(theme::page);
 
@@ -470,16 +481,7 @@ impl App {
             avatar,
             status: self.friends.status,
         };
-        let busy = self
-            .installs
-            .values()
-            .filter(|s| {
-                matches!(
-                    s,
-                    InstallState::Queued | InstallState::Preparing | InstallState::Downloading { .. }
-                )
-            })
-            .count();
+        let busy = self.installs.values().filter(|s| downloads::in_progress(s)).count();
 
         let mut middle = row![
             shell::rail(
@@ -508,6 +510,17 @@ impl App {
             shell::status_bar(self.download_summary(), unread, self.show_friends)
         ]
         .into()
+    }
+
+    /// Asks for the pictures not on disk and not asked for yet.
+    fn want_these(&mut self, ids: impl IntoIterator<Item = (u32, ArtKind)>) {
+        let wanted: Vec<_> = ids
+            .into_iter()
+            .filter(|id| !self.art.contains_key(id) && self.art_requested.insert(*id))
+            .collect();
+        if !wanted.is_empty() {
+            self.send(Command::WantArt(wanted));
+        }
     }
 
     /// The download to show in the status bar, and how many wait behind it.
