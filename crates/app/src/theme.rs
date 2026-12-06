@@ -301,7 +301,11 @@ pub fn scrim(_theme: &Theme) -> container::Style {
 pub fn card_frame(hovered: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         border: border::rounded(RADIUS)
-            .color(if hovered { Color { a: 0.55, ..TEXT } } else { Color::TRANSPARENT })
+            .color(if hovered {
+                Color { a: 0.55, ..TEXT }
+            } else {
+                Color::TRANSPARENT
+            })
             .width(2),
         ..container::Style::default()
     }
