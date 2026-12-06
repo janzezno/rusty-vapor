@@ -5,6 +5,10 @@
 
 pub mod cache;
 pub mod client;
+pub mod depots;
+pub mod dirs;
+pub mod installer;
+pub mod installs;
 pub mod library;
 pub mod vdf;
 

@@ -3,13 +3,16 @@
 //! All network work happens in the `steam-core` client task. This file only
 //! keeps screen state, renders it, and turns button presses into commands.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use iced::futures::SinkExt;
 use iced::widget::{
-    Id, button, center, checkbox, column, container, operation, qr_code, row, scrollable, space, text, text_input,
+    Id, button, center, checkbox, column, container, operation, progress_bar, qr_code, row, scrollable, space, text,
+    text_input,
 };
 use iced::{Element, Fill, Subscription, Task, Theme};
+use steam_core::installer::InstallState;
 use steam_core::{AppKind, Command, CommandSender, OwnedApp, Update};
 
 /// Fixed height of a library row, so only visible rows need to be built.
@@ -45,6 +48,11 @@ enum Message {
     FilterChanged(String),
     ShowAllChanged(bool),
     Scrolled(scrollable::Viewport),
+    Install(u32),
+    Pause(u32),
+    /// Ask before uninstalling (`Some`), or drop the question (`None`).
+    AskUninstall(Option<u32>),
+    Uninstall(u32),
 }
 
 enum Screen {
@@ -80,6 +88,10 @@ struct App {
     visible: Vec<usize>,
     scroll_y: f32,
     viewport_height: f32,
+
+    installs: Arc<HashMap<u32, InstallState>>,
+    /// The app whose row asks "Uninstall?".
+    confirm_uninstall: Option<u32>,
 }
 
 impl App {
@@ -98,6 +110,8 @@ impl App {
             visible: Vec::new(),
             scroll_y: 0.0,
             viewport_height: 600.0,
+            installs: Arc::default(),
+            confirm_uninstall: None,
         }
     }
 
@@ -154,6 +168,13 @@ impl App {
                 self.scroll_y = viewport.absolute_offset().y;
                 self.viewport_height = viewport.bounds().height;
             }
+            Message::Install(appid) => self.send(Command::Install(appid)),
+            Message::Pause(appid) => self.send(Command::Pause(appid)),
+            Message::AskUninstall(appid) => self.confirm_uninstall = appid,
+            Message::Uninstall(appid) => {
+                self.confirm_uninstall = None;
+                self.send(Command::Uninstall(appid));
+            }
         }
         Task::none()
     }
@@ -204,6 +225,7 @@ impl App {
                     return self.scroll_to_top();
                 }
             }
+            Update::Installs(installs) => self.installs = installs,
             Update::Disconnected(text) => self.banner = Some(text),
         }
         Task::none()
@@ -381,7 +403,11 @@ impl App {
         let shown = (self.viewport_height / ROW_HEIGHT).ceil() as usize + 2 * OVERSCAN;
         let end = (first + shown).min(total);
 
-        let rows = self.visible[first..end].iter().map(|&i| app_row(&apps[i]));
+        let rows = self.visible[first..end].iter().map(|&i| {
+            let app = &apps[i];
+            let confirming = self.confirm_uninstall == Some(app.appid);
+            app_row(app, self.installs.get(&app.appid), confirming)
+        });
         let content = column![space().height(first as f32 * ROW_HEIGHT)]
             .extend(rows)
             .push(space().height((total - end) as f32 * ROW_HEIGHT))
@@ -395,7 +421,7 @@ impl App {
     }
 }
 
-fn app_row(app: &OwnedApp) -> Element<'_, Message> {
+fn app_row<'a>(app: &'a OwnedApp, install: Option<&'a InstallState>, confirming: bool) -> Element<'a, Message> {
     let kind = match app.kind {
         AppKind::Game => "",
         AppKind::Application => "App",
@@ -409,6 +435,7 @@ fn app_row(app: &OwnedApp) -> Element<'_, Message> {
             text(&app.name).size(15).width(Fill),
             text(kind).size(12),
             text(app.appid).size(12).width(80).align_x(iced::Right),
+            install_controls(app, install, confirming),
         ]
         .spacing(12)
         .align_y(iced::Center),
@@ -417,6 +444,94 @@ fn app_row(app: &OwnedApp) -> Element<'_, Message> {
     .padding([0, 10])
     .align_y(iced::Center)
     .into()
+}
+
+/// The install state and buttons at the end of a library row.
+fn install_controls<'a>(app: &OwnedApp, state: Option<&'a InstallState>, confirming: bool) -> Element<'a, Message> {
+    let id = app.appid;
+    let small = |label: &'a str, message: Message| button(text(label).size(13)).padding([3, 10]).on_press(message);
+    let quiet = |label: &'a str, message: Message| small(label, message).style(button::secondary);
+    let note = |s: String| text(s).size(12);
+
+    let controls: Element<'a, Message> = match state {
+        _ if confirming => row![
+            note("Uninstall?".into()),
+            small("Yes", Message::Uninstall(id)).style(button::danger),
+            quiet("No", Message::AskUninstall(None)),
+        ]
+        .spacing(8)
+        .align_y(iced::Center)
+        .into(),
+        // DLC comes with its game.
+        None if app.kind == AppKind::Dlc => space().into(),
+        None => small("Install", Message::Install(id)).into(),
+        Some(InstallState::Queued) => row![note("Queued".into()), quiet("Cancel", Message::Pause(id))]
+            .spacing(8)
+            .align_y(iced::Center)
+            .into(),
+        Some(InstallState::Preparing) => row![note("Preparing…".into()), quiet("Pause", Message::Pause(id))]
+            .spacing(8)
+            .align_y(iced::Center)
+            .into(),
+        Some(InstallState::Downloading { done, total, rate }) => {
+            let percent = *done as f64 * 100.0 / (*total).max(1) as f64;
+            row![
+                progress_bar(0.0..=100.0, percent as f32).length(110).girth(6),
+                note(format!("{percent:.0}% · {}/s", human_size(*rate))).width(110),
+                quiet("Pause", Message::Pause(id)),
+            ]
+            .spacing(8)
+            .align_y(iced::Center)
+            .into()
+        }
+        Some(InstallState::Paused(reason)) => row![
+            note(reason.clone()),
+            small("Resume", Message::Install(id)),
+            quiet("Uninstall", Message::AskUninstall(Some(id))),
+        ]
+        .spacing(8)
+        .align_y(iced::Center)
+        .into(),
+        Some(InstallState::Failed(reason)) => row![
+            note(reason.clone()).style(text::danger),
+            small("Retry", Message::Install(id)),
+            quiet("Uninstall", Message::AskUninstall(Some(id))),
+        ]
+        .spacing(8)
+        .align_y(iced::Center)
+        .into(),
+        Some(InstallState::Installed {
+            update_available,
+            windows_build,
+        }) => {
+            let mut r = row![].spacing(8).align_y(iced::Center);
+            if *windows_build {
+                r = r.push(note("Windows version".into()));
+            }
+            r = if *update_available {
+                r.push(small("Update", Message::Install(id)))
+            } else {
+                r.push(note("Installed".into()))
+            };
+            r.push(quiet("Uninstall", Message::AskUninstall(Some(id)))).into()
+        }
+    };
+    controls
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 /// A centered, fixed-width panel for the sign-in screens.

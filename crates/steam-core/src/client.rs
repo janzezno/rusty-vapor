@@ -5,7 +5,11 @@
 //!
 //! The library is kept in a [`LibraryCache`] on disk: a saved login shows the
 //! cached library before connecting, and once online only changes are fetched.
+//!
+//! Installs run from the `Installer` queue while online. What is installed
+//! is known from disk, so it shows offline too.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +20,7 @@ use steam_proto::{CMsgClientLicenseList, EMsg};
 use tokio::sync::mpsc;
 
 use crate::cache::{self, LibraryCache};
+use crate::installer::{InstallState, Installer, Session};
 use crate::library::{self, OwnedApp};
 
 /// What the UI asks the client to do.
@@ -30,6 +35,11 @@ pub enum Command {
     /// Abandon the login in progress and show the login form again.
     CancelLogin,
     Logout,
+    /// Install, update or resume an app. Waits in a queue while offline.
+    Install(u32),
+    /// Stop an install; installing again resumes it.
+    Pause(u32),
+    Uninstall(u32),
 }
 
 /// What the client tells the UI.
@@ -57,6 +67,8 @@ pub enum Update {
         steamid: u64,
     },
     Library(Arc<Vec<OwnedApp>>),
+    /// Apps that are installed, queued or installing. Apps not listed are not installed.
+    Installs(Arc<HashMap<u32, InstallState>>),
     /// The connection dropped; the client reconnects on its own.
     Disconnected(String),
 }
@@ -75,13 +87,19 @@ impl CommandSender {
 pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (update_tx, update_rx) = mpsc::unbounded_channel();
-    let client = Client {
-        commands: cmd_rx,
-        updates: update_tx,
-        device: device_name(),
-        http: cm::HttpClient::new(),
-    };
-    tokio::spawn(client.run());
+    tokio::spawn(async move {
+        let installer = tokio::task::spawn_blocking(Installer::load)
+            .await
+            .expect("library scan task");
+        let client = Client {
+            commands: cmd_rx,
+            updates: update_tx,
+            device: device_name(),
+            http: cm::HttpClient::new(),
+            installer,
+        };
+        client.run().await
+    });
     (CommandSender(cmd_tx), update_rx)
 }
 
@@ -92,12 +110,15 @@ struct Client {
     updates: mpsc::UnboundedSender<Update>,
     device: String,
     http: cm::HttpClient,
+    installer: Installer,
 }
 
 /// A logged-on connection.
 struct Online {
     conn: Connection,
     events: mpsc::UnboundedReceiver<Event>,
+    /// Steam's id for the user's region, to find nearby content servers.
+    cell_id: u32,
     account_name: String,
     library: LibraryCache,
     /// The UI already shows `library`.
@@ -126,6 +147,7 @@ impl Client {
     }
 
     async fn run(mut self) {
+        self.tell_installs();
         loop {
             let online = match self.sign_in_saved().await {
                 Ok(online) => online,
@@ -135,7 +157,13 @@ impl Client {
                     None => return,
                 },
             };
-            match self.stay_online(online).await {
+            let ended = self.stay_online(online).await;
+            match &ended {
+                Ended::Logout(_) => self.installer.stop_all(),
+                _ => self.installer.suspend(),
+            }
+            self.tell_installs();
+            match ended {
                 Ended::Quit => return,
                 Ended::Logout(account) => forget(account).await,
                 Ended::Disconnected => {
@@ -168,15 +196,16 @@ impl Client {
             self.tell(Update::Busy(format!("Signing in as {}…", saved.account_name)));
             let attempt = async {
                 let (conn, events) = connect(&self.http).await?;
-                steam_auth::logon(&conn, &saved.account_name, &saved.refresh_token, &self.device).await?;
-                Ok::<_, steam_auth::Error>((conn, events))
+                let logon = steam_auth::logon(&conn, &saved.account_name, &saved.refresh_token, &self.device).await?;
+                Ok::<_, steam_auth::Error>((conn, events, logon.cell_id()))
             }
             .await;
             match attempt {
-                Ok((conn, events)) => {
+                Ok((conn, events, cell_id)) => {
                     return Ok(Online {
                         conn,
                         events,
+                        cell_id,
                         account_name: saved.account_name,
                         library,
                         library_shown,
@@ -191,10 +220,14 @@ impl Client {
                         cmd = self.commands.recv() => match cmd {
                             None => return Err(Offline::Quit),
                             Some(Command::Logout) => {
+                                self.installer.stop_all();
+                                self.tell_installs();
                                 forget(saved.account_name).await;
                                 return Err(Offline::NeedLogin(None));
                             }
-                            Some(_) => {}
+                            Some(command) => {
+                                self.on_install_command(&command).await;
+                            }
                         },
                     }
                 }
@@ -327,7 +360,7 @@ impl Client {
             // Still usable for this session; it just won't be remembered.
             tracing::warn!(%err, "could not save login to the keyring");
         }
-        steam_auth::logon(&conn, &tokens.account_name, &tokens.refresh_token, &self.device)
+        let logon = steam_auth::logon(&conn, &tokens.account_name, &tokens.refresh_token, &self.device)
             .await
             .map_err(|e| Some(describe(&e)))?;
         // Normally gone after a sign-out, but kept if the keyring failed.
@@ -335,6 +368,7 @@ impl Client {
         Ok(Some(Online {
             conn,
             events,
+            cell_id: logon.cell_id(),
             account_name: tokens.account_name,
             library,
             library_shown: false,
@@ -347,6 +381,11 @@ impl Client {
             steamid: online.conn.steamid().0,
         });
         self.tell(Update::Busy("Loading your library…".into()));
+        self.installer.start_next(&session(&online, &self.http));
+        self.tell_installs();
+
+        let mut progress_tick = tokio::time::interval(PROGRESS_INTERVAL);
+        progress_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
@@ -367,6 +406,9 @@ impl Client {
                                     self.tell(Update::Library(Arc::new(online.library.apps())));
                                 }
                                 save_cache(&online.account_name, &online.library).await;
+                                if self.installer.check_updates(&session(&online, &self.http)).await {
+                                    self.tell_installs();
+                                }
                             }
                             // Whatever is on screen (the cached library, if any) stays.
                             Err(err) => tracing::warn!(%err, "could not load library"),
@@ -389,10 +431,55 @@ impl Client {
                         online.conn.disconnect();
                         return Ended::Logout(online.account_name);
                     }
-                    Some(_) => {}
+                    Some(command) => {
+                        if self.on_install_command(&command).await {
+                            self.installer.start_next(&session(&online, &self.http));
+                            self.tell_installs();
+                        }
+                    }
                 },
+                (appid, result) = self.installer.finished() => {
+                    self.installer.on_finished(appid, result);
+                    self.installer.start_next(&session(&online, &self.http));
+                    self.tell_installs();
+                }
+                _ = progress_tick.tick(), if self.installer.is_running() => {
+                    if self.installer.tick() {
+                        self.tell_installs();
+                    }
+                }
             }
         }
+    }
+}
+
+/// How often install progress goes to the UI.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+impl Client {
+    fn tell_installs(&self) {
+        self.tell(Update::Installs(self.installer.states()));
+    }
+
+    /// Handles the install commands; `false` for any other command.
+    async fn on_install_command(&mut self, command: &Command) -> bool {
+        match *command {
+            Command::Install(appid) => self.installer.enqueue(appid),
+            Command::Pause(appid) => self.installer.pause(appid),
+            Command::Uninstall(appid) => self.installer.uninstall(appid).await,
+            _ => return false,
+        }
+        self.tell_installs();
+        true
+    }
+}
+
+fn session<'a>(online: &'a Online, http: &'a cm::HttpClient) -> Session<'a> {
+    Session {
+        conn: &online.conn,
+        cell_id: online.cell_id,
+        http,
+        library: &online.library,
     }
 }
 

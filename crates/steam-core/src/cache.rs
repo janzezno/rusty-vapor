@@ -117,19 +117,11 @@ fn path_for(account: &str) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
-    Some(cache_dir()?.join("rusty-vapor").join(format!("library-{name}.bin")))
-}
-
-/// The per-user cache directory of the OS.
-fn cache_dir() -> Option<PathBuf> {
-    let env_dir = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
-    if cfg!(windows) {
-        env_dir("LOCALAPPDATA")
-    } else if cfg!(target_os = "macos") {
-        env_dir("HOME").map(|home| home.join("Library/Caches"))
-    } else {
-        env_dir("XDG_CACHE_HOME").or_else(|| env_dir("HOME").map(|home| home.join(".cache")))
-    }
+    Some(
+        crate::dirs::cache_dir()?
+            .join("rusty-vapor")
+            .join(format!("library-{name}.bin")),
+    )
 }
 
 fn kind_to_u8(kind: AppKind) -> u8 {

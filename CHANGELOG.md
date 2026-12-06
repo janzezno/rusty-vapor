@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Library cache on disk: the library from last time shows at once on start, even
   offline, and only packages and apps that changed since are fetched again.
   Signing out deletes it.
+- Installing games from the library, with progress and download speed. Installs
+  can be paused and resumed (also after a restart, a sign-out or a lost
+  connection) without downloading finished parts again.
+- Updates: an installed game shows "Update" when Steam has a newer build, and
+  updating downloads only the parts that changed.
+- Uninstalling games.
+- Games go into rusty-vapor's own library folder, laid out like the official
+  client's. `RUSTY_VAPOR_LIBRARY` overrides the location.
+- On Linux and macOS, games with no native build install their Windows build,
+  marked "Windows version".
 
 ### Changed
 

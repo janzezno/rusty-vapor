@@ -23,8 +23,25 @@ Early. Working today:
 - Desktop app (`cargo run -p app --release`): sign-in screens and a searchable game library
 - Library cache: the library shows at once on start (offline too), and only
   what changed since last time is fetched from Steam
+- Installing, updating and uninstalling games, with progress, pause and resume.
+  On Linux and macOS, games without a native build get their Windows build
+  (marked "Windows version"), ready for running through Proton later.
 
-Next: installing games.
+Next: launching games.
+
+### Where games go
+
+Games are installed into rusty-vapor's own library folder, in the same layout
+the official client uses (`steamapps/common/<game>`, `appmanifest_<id>.acf`):
+
+| OS | Folder |
+|---|---|
+| Linux | `~/.local/share/rusty-vapor/library` (or `$XDG_DATA_HOME/rusty-vapor/library`) |
+| macOS | `~/Library/Application Support/rusty-vapor/library` |
+| Windows | `%LOCALAPPDATA%\rusty-vapor\library` |
+
+Set `RUSTY_VAPOR_LIBRARY` to use another folder. rusty-vapor never writes to
+the official client's folders.
 
 ## Layout
 
@@ -34,7 +51,7 @@ Next: installing games.
 | `steam-net` | Server discovery, packet framing, connection, request/response matching |
 | `steam-auth` | Login flow and token storage |
 | `steam-content` | Depot keys, manifests, CDN chunk downloads (decrypt, decompress, verify), writing installs |
-| `steam-core` | Background client task (sign-in, reconnects), library loading and cache, VDF parser |
+| `steam-core` | Background client task (sign-in, reconnects), library loading and cache, install queue and library folder, VDF |
 | `app` | The iced desktop app (binary `rusty-vapor`) |
 
 ## Building and running

@@ -224,17 +224,27 @@ async fn fetch_apps(conn: &Connection, appids: &[u32], cache: &mut LibraryCache)
 /// The full app info of `appid` (the text VDF under `"appinfo"`), or `None`
 /// if Steam has none to give this account.
 pub async fn app_info(conn: &Connection, appid: u32) -> steam_net::Result<Option<Vdf>> {
-    let request = apps_request(&[appid], &access_tokens(conn, &[appid]).await?);
-    for reply in product_info(conn, request).await? {
-        if let Some(app) = reply.apps.iter().find(|a| a.appid() == appid && !a.buffer().is_empty()) {
-            let text = String::from_utf8_lossy(app.buffer());
-            match vdf::parse_text(&text) {
-                Ok((_, root)) => return Ok(Some(root)),
-                Err(err) => tracing::warn!(appid, %err, "bad app info"),
+    Ok(app_infos(conn, &[appid]).await?.remove(&appid))
+}
+
+/// The full app info of each of `appids` that Steam has info on.
+pub async fn app_infos(conn: &Connection, appids: &[u32]) -> steam_net::Result<HashMap<u32, Vdf>> {
+    let mut found = HashMap::new();
+    for batch in appids.chunks(APP_BATCH) {
+        let request = apps_request(batch, &access_tokens(conn, batch).await?);
+        for reply in product_info(conn, request).await? {
+            for app in reply.apps.iter().filter(|a| !a.buffer().is_empty()) {
+                let text = String::from_utf8_lossy(app.buffer());
+                match vdf::parse_text(&text) {
+                    Ok((_, root)) => {
+                        found.insert(app.appid(), root);
+                    }
+                    Err(err) => tracing::warn!(appid = app.appid(), %err, "bad app info"),
+                }
             }
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// Access tokens for the apps that need one to see their info.

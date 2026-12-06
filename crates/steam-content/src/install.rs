@@ -8,7 +8,8 @@
 //!
 //! Interrupting [`run`] is safe. The caller records the files it reported as
 //! finished and passes them as `done` to the next [`plan`], which then picks
-//! up where it stopped.
+//! up where it stopped. Within a file left half-done, chunks already in its
+//! `.rvpart` are kept when their checksum matches.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -218,6 +219,11 @@ pub async fn run(
     }
 
     let files: Arc<Vec<FilePlan>> = Arc::new(plan.files);
+    // Files a stopped run left half-done: their chunks may already be there.
+    let resumable: Arc<Vec<bool>> = {
+        let (root, files) = (root.clone(), files.clone());
+        Arc::new(blocking(move || Ok(files.iter().map(|f| part_path(&root.join(&f.path)).exists()).collect())).await?)
+    };
     let mut remaining: Vec<usize> = files.iter().map(|f| f.parts.len()).collect();
     let mut started = vec![false; files.len()];
 
@@ -233,21 +239,35 @@ pub async fn run(
         file_done(files[i].index);
     }
 
-    let jobs = files
+    // Owned (file, part) pairs: a stream borrowing `files` through nested
+    // closures would make this future fail the `Send` check.
+    let parts: Vec<(usize, Part)> = files
         .iter()
         .enumerate()
         .flat_map(|(i, f)| f.parts.iter().map(move |&part| (i, part)))
-        .map(|(i, part)| {
+        .collect();
+    let jobs = {
+        let (cdn, root, files) = (cdn.clone(), root.clone(), files.clone());
+        parts.into_iter().map(move |(i, part)| {
             let (cdn, root, files) = (cdn.clone(), root.clone(), files.clone());
+            let resume = resumable[i];
             AbortOnDrop(tokio::spawn(async move {
-                let data = fetch_part(&cdn, depot_id, &key, &root.join(&files[i].path), part).await?;
-                Ok::<_, Error>((i, part.chunk().offset, data))
+                let target = root.join(&files[i].path);
+                let (data, downloaded) = fetch_part(&cdn, depot_id, &key, &target, resume, part).await?;
+                Ok::<_, Error>((i, part.chunk().offset, data, downloaded))
             }))
-        });
+        })
+    };
     let mut results = futures_util::stream::iter(jobs).buffer_unordered(CONCURRENCY);
+    let (mut downloaded_bytes, mut reused_bytes) = (0u64, 0u64);
 
     while let Some(result) = results.next().await {
-        let (i, offset, data) = result.map_err(|e| Error::Io(io::Error::other(e)))??;
+        let (i, offset, data, downloaded) = result.map_err(|e| Error::Io(io::Error::other(e)))??;
+        if downloaded {
+            downloaded_bytes += data.len() as u64;
+        } else {
+            reused_bytes += data.len() as u64;
+        }
         let file = &files[i];
         let target = root.join(&file.path);
         let part = part_path(&target);
@@ -276,7 +296,8 @@ pub async fn run(
             file_done(file.index);
         }
     }
-    drop(results);
+
+    tracing::info!(depot_id, downloaded_bytes, reused_bytes, "depot files written");
 
     let (symlinks, delete) = (plan.symlinks, plan.delete);
     blocking(move || {
@@ -295,30 +316,46 @@ pub async fn run(
     Ok(())
 }
 
-/// Gets the data of one part: from the CDN, or copied from the old file
-/// (falling back to the CDN if the old data doesn't match).
-async fn fetch_part(cdn: &CdnClient, depot_id: u32, key: &DepotKey, old_file: &Path, part: Part) -> Result<Vec<u8>> {
+/// Gets the data of one part, and whether it came from the CDN. In order: what a stopped run already wrote to
+/// the `.rvpart` (if `resume`), the old file (for a copy), the CDN. Local
+/// data is used only if its checksum matches.
+async fn fetch_part(
+    cdn: &CdnClient,
+    depot_id: u32,
+    key: &DepotKey,
+    target: &Path,
+    resume: bool,
+    part: Part,
+) -> Result<(Vec<u8>, bool)> {
     let chunk = *part.chunk();
+    let mut local = Vec::new();
+    if resume {
+        local.push((part_path(target), chunk.offset));
+    }
     if let Part::Copy { from, .. } = part {
-        let old_file = old_file.to_path_buf();
-        let copied = blocking(move || {
-            let mut f = std::fs::File::open(old_file)?;
-            f.seek(SeekFrom::Start(from))?;
+        local.push((target.to_path_buf(), from));
+    }
+    for (file, offset) in local {
+        let read = blocking(move || {
+            let mut f = std::fs::File::open(file)?;
+            f.seek(SeekFrom::Start(offset))?;
             let mut buf = vec![0; chunk.size as usize];
             f.read_exact(&mut buf)?;
             Ok(buf)
         })
         .await;
-        match copied {
-            Ok(data) if adler32(&data) == chunk.crc => return Ok(data),
-            _ => tracing::debug!(chunk = %chunk.id_hex(), "old data unusable, downloading"),
+        if let Ok(data) = read
+            && adler32(&data) == chunk.crc
+        {
+            return Ok((data, false));
         }
     }
     let raw = cdn.chunk(depot_id, &chunk).await?;
     let key = *key;
-    tokio::task::spawn_blocking(move || chunk::decode(&raw, &key, &chunk))
+    let data = tokio::task::spawn_blocking(move || chunk::decode(&raw, &key, &chunk))
         .await
-        .map_err(|e| Error::Io(io::Error::other(e)))?
+        .map_err(|e| Error::Io(io::Error::other(e)))??;
+    Ok((data, true))
 }
 
 fn part_path(target: &Path) -> PathBuf {
@@ -331,10 +368,12 @@ fn open_part(part: &Path, size: u64) -> io::Result<std::fs::File> {
     if let Some(dir) = part.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // Not truncated: a stopped run's data stays for `fetch_part` to reuse.
+    // Every chunk's range is written again, so nothing stale survives.
     let f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(true)
+        .truncate(false)
         .open(part)?;
     f.set_len(size)?;
     Ok(f)
@@ -494,6 +533,39 @@ mod tests {
         assert!(link("../bin/x").is_ok());
         assert!(link("../../x").is_err());
         assert!(link("/usr/lib/libfoo.so").is_err());
+    }
+
+    /// A half-done `.rvpart` from a stopped run: its chunks are reused, so the
+    /// (unreachable) CDN is never needed.
+    #[tokio::test]
+    async fn run_resumes_a_half_done_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (a, b) = (vec![1u8; 10], vec![2u8; 6]);
+        let ca = Chunk {
+            crc: adler32(&a),
+            ..chunk(1, 0, 10)
+        };
+        let cb = Chunk {
+            crc: adler32(&b),
+            ..chunk(2, 10, 6)
+        };
+        std::fs::write(root.join("f.rvpart"), [a.clone(), b.clone()].concat()).unwrap();
+        let new = manifest(vec![file("f", 1, vec![ca, cb])]);
+        let p = plan(None, &new, &HashSet::new()).unwrap();
+        assert_eq!(p.download_bytes(), 16);
+
+        let cdn = Arc::new(CdnClient::new(
+            crate::cdn::HttpClient::new(),
+            vec![crate::CdnServer {
+                base_url: "http://127.0.0.1:9".into(),
+                load: 0.0,
+            }],
+        ));
+        let progress = AtomicU64::new(0);
+        run(cdn, 1, [0; 32], root, p, &progress, |_| {}).await.unwrap();
+        assert_eq!(std::fs::read(root.join("f")).unwrap(), [a, b].concat());
+        assert_eq!(progress.load(Ordering::Relaxed), 16);
     }
 
     /// `run` with copy parts only, so no CDN is needed: an update that

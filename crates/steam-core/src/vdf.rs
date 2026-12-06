@@ -188,6 +188,55 @@ impl Lexer<'_> {
     }
 }
 
+/// Writes text KeyValues in the layout the official client uses for `.acf`
+/// files. Numbers are written as strings, as text KeyValues have no others.
+pub fn to_text(key: &str, value: &Vdf) -> String {
+    let mut out = String::new();
+    write_entry(&mut out, key, value, 0);
+    out
+}
+
+fn write_entry(out: &mut String, key: &str, value: &Vdf, depth: usize) {
+    let indent = "\t".repeat(depth);
+    out.push_str(&indent);
+    write_quoted(out, key);
+    match value {
+        Vdf::Map(entries) => {
+            out.push('\n');
+            out.push_str(&indent);
+            out.push_str("{\n");
+            for (k, v) in entries {
+                write_entry(out, k, v, depth + 1);
+            }
+            out.push_str(&indent);
+            out.push_str("}\n");
+        }
+        Vdf::Str(s) => write_value(out, s),
+        Vdf::Int(i) => write_value(out, &i.to_string()),
+        Vdf::Float(f) => write_value(out, &f.to_string()),
+    }
+}
+
+fn write_value(out: &mut String, value: &str) {
+    out.push_str("\t\t");
+    write_quoted(out, value);
+    out.push('\n');
+}
+
+fn write_quoted(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
 // ---------------------------------------------------------------- binary
 
 const BIN_MAP: u8 = 0x00;
@@ -333,5 +382,34 @@ mod tests {
         b.extend_from_slice(&[1, 2]);
         assert_eq!(parse_binary(&b), Err(VdfError::Eof));
         assert_eq!(parse_binary(&[0x05, b'a', 0]), Err(VdfError::UnsupportedType(5)));
+    }
+
+    #[test]
+    fn text_writer_round_trips() {
+        let value = Vdf::Map(vec![
+            ("appid".into(), Vdf::Str("10".into())),
+            ("name".into(), Vdf::Str("Say \"hi\"\tC:\\Games\nline".into())),
+            ("count".into(), Vdf::Int(-3)),
+            (
+                "InstalledDepots".into(),
+                Vdf::Map(vec![(
+                    "11".into(),
+                    Vdf::Map(vec![("manifest".into(), Vdf::Str("123".into()))]),
+                )]),
+            ),
+            ("empty".into(), Vdf::Map(vec![])),
+        ]);
+        let text = to_text("AppState", &value);
+        assert!(text.starts_with("\"AppState\"\n{\n\t\"appid\"\t\t\"10\"\n"));
+        let (key, parsed) = parse_text(&text).unwrap();
+        assert_eq!(key, "AppState");
+        let expected = match value {
+            Vdf::Map(mut entries) => {
+                entries[2].1 = Vdf::Str("-3".into());
+                Vdf::Map(entries)
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(parsed, expected);
     }
 }

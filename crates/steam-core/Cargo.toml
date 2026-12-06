@@ -1,6 +1,6 @@
 [package]
 name = "steam-core"
-description = "Background client for rusty-vapor: sign-in, reconnects, library loading and caching"
+description = "Background client for rusty-vapor: sign-in, reconnects, library loading and caching, installs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ publish.workspace = true
 [dependencies]
 prost = "0.14.6"
 steam-auth = { version = "0.1.0", path = "../steam-auth" }
+steam-content = { version = "0.1.0", path = "../steam-content" }
 steam-net = { version = "0.1.0", path = "../steam-net" }
 steam-proto = { version = "0.1.0", path = "../steam-proto" }
 thiserror = "2.0.21"
@@ -20,7 +21,6 @@ tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
-steam-content = { path = "../steam-content" }
 sha1 = "0.11.0"
 tempfile = "3"
 steam-net = { path = "../steam-net" }
