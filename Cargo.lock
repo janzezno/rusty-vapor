@@ -4325,6 +4325,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "steamclient"
+version = "0.1.0"
+dependencies = [
+ "game-ipc",
+ "tempfile",
+]
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

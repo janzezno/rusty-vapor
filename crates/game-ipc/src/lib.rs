@@ -90,6 +90,10 @@ pub struct Session {
     /// Two-letter country code of the user's IP, as Steam reports it; may be empty.
     #[prost(string, tag = "9")]
     pub country: String,
+    /// rusty-vapor's `userdata` folder, absolute. A game's own files go in
+    /// `<userdata>/<account id>/<appid>/local`, as with the official client.
+    #[prost(string, tag = "10")]
+    pub userdata: String,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -181,6 +185,7 @@ mod tests {
                     buildid: 3,
                 }],
                 country: "CZ".into(),
+                userdata: "/data/userdata".into(),
             })),
         };
         let mut buf = Vec::new();

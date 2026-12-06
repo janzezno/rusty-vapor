@@ -95,6 +95,9 @@ pub struct LaunchPlan {
     pub make_executable: Option<PathBuf>,
     /// Our `~/.steam` to mount for the game, so it loads the shim.
     pub steam_home: Option<SteamHome>,
+    /// A 32-bit Windows program run through Proton. Proton gives those our
+    /// 64-bit shim only in WoW64 mode.
+    pub windows_32bit: bool,
 }
 
 /// What a game runs inside.
@@ -117,15 +120,15 @@ pub fn plan(
     wrapper: Wrapper<'_>,
     dirs: &RunDirs,
 ) -> Result<LaunchPlan, LaunchError> {
-    let exe = install_dir.join(option.executable_path());
     if option.executable_path().as_os_str().is_empty() {
         return Err(LaunchError::NoLaunchOption);
     }
+    let exe = find_ignoring_case(install_dir, &option.executable_path());
     let is_app_bundle = cfg!(target_os = "macos") && exe.extension().is_some_and(|e| e == "app");
     if !(exe.is_file() || is_app_bundle && exe.is_dir()) {
         return Err(LaunchError::MissingExecutable(exe));
     }
-    let cwd = install_dir.join(option.workingdir_path());
+    let cwd = find_ignoring_case(install_dir, &option.workingdir_path());
     let args = split_args(&option.arguments);
     let id = OsString::from(appid.to_string());
     let mut env = vec![("SteamAppId", id.clone()), ("SteamGameId", id.clone())];
@@ -151,6 +154,7 @@ pub fn plan(
                 notes: Vec::new(),
                 make_executable: None,
                 steam_home: None,
+                windows_32bit: false,
             });
         }
         return Ok(LaunchPlan {
@@ -158,6 +162,7 @@ pub fn plan(
             notes: Vec::new(),
             make_executable,
             steam_home: None,
+            windows_32bit: false,
             program: exe.into_os_string(),
             args,
             cwd,
@@ -176,6 +181,7 @@ pub fn plan(
         .into_iter();
     let program = command.next().ok_or(LaunchError::NoCompatTool)?;
     let mut all: Vec<OsString> = command.collect();
+    let windows_32bit = proton && is_32bit_windows_program(&exe);
     all.push(exe.into_os_string());
     all.extend(args);
 
@@ -206,7 +212,49 @@ pub fn plan(
         notes: Vec::new(),
         make_executable,
         steam_home: None,
+        windows_32bit,
     })
+}
+
+/// Whether `path` is a 32-bit (i386) Windows program. Reads its PE header.
+fn is_32bit_windows_program(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const I386: u16 = 0x14c;
+    let read = || -> io::Result<bool> {
+        let mut file = std::fs::File::open(path)?;
+        let mut offset = [0; 4];
+        file.seek(SeekFrom::Start(0x3c))?;
+        file.read_exact(&mut offset)?;
+        let mut header = [0; 6];
+        file.seek(SeekFrom::Start(u32::from_le_bytes(offset).into()))?;
+        file.read_exact(&mut header)?;
+        Ok(&header[..4] == b"PE\0\0" && u16::from_le_bytes([header[4], header[5]]) == I386)
+    };
+    read().unwrap_or(false)
+}
+
+/// `root` joined with `relative`, matching each name as Windows would:
+/// exactly if it exists, else ignoring case. Steam's launch options often
+/// differ in case from the files (`aimlab_tb.exe` for `AimLab_tb.exe`). A
+/// name found neither way is kept as written. Reads the disk.
+fn find_ignoring_case(root: &Path, relative: &Path) -> PathBuf {
+    let mut path = root.to_path_buf();
+    for part in relative.components() {
+        let exact = path.join(part);
+        if exact.exists() {
+            path = exact;
+            continue;
+        }
+        let wanted = part.as_os_str().to_string_lossy().to_lowercase();
+        let found = std::fs::read_dir(&path).ok().and_then(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name())
+                .find(|name| name.to_string_lossy().to_lowercase() == wanted)
+        });
+        path = path.join(found.unwrap_or_else(|| part.as_os_str().to_owned()));
+    }
+    path
 }
 
 /// Steam's `arguments` string as separate arguments: split on spaces, with
@@ -735,6 +783,7 @@ mod tests {
         assert_eq!(p.cwd, install);
         assert_eq!(p.compat_tool.as_deref(), Some("Proton 10.0"));
         assert_eq!(p.compat_data, Some(d.compat_data(10)));
+        assert!(!p.windows_32bit);
         let env = |key: &str| p.env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
         assert_eq!(env("STEAM_COMPAT_DATA_PATH"), Some(d.compat_data(10).into_os_string()));
         assert_eq!(env("STEAM_COMPAT_INSTALL_PATH"), Some(install.into_os_string()));
@@ -804,6 +853,45 @@ mod tests {
     }
 
     #[test]
+    fn tells_32bit_windows_programs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = |machine: u16| {
+            let mut bytes = vec![0u8; 0x80];
+            bytes[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+            bytes[0x40..0x44].copy_from_slice(b"PE\0\0");
+            bytes[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+            let path = tmp.path().join(format!("{machine:x}.exe"));
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        assert!(is_32bit_windows_program(&program(0x14c)));
+        assert!(!is_32bit_windows_program(&program(0x8664)));
+        std::fs::write(tmp.path().join("short.exe"), b"MZ").unwrap();
+        assert!(!is_32bit_windows_program(&tmp.path().join("short.exe")));
+    }
+
+    #[test]
+    fn finds_files_whatever_their_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("Bin/Win64")).unwrap();
+        std::fs::write(tmp.path().join("Bin/Win64/AimLab_tb.exe"), b"").unwrap();
+        assert_eq!(
+            find_ignoring_case(tmp.path(), Path::new("bin/win64/aimlab_tb.exe")),
+            tmp.path().join("Bin/Win64/AimLab_tb.exe")
+        );
+        // An exact match wins, and a missing name stays as written.
+        std::fs::write(tmp.path().join("Bin/Win64/aimlab_tb.exe"), b"").unwrap();
+        assert_eq!(
+            find_ignoring_case(tmp.path(), Path::new("Bin/Win64/aimlab_tb.exe")),
+            tmp.path().join("Bin/Win64/aimlab_tb.exe")
+        );
+        assert_eq!(
+            find_ignoring_case(tmp.path(), Path::new("bin/Missing/game.exe")),
+            tmp.path().join("Bin/Missing/game.exe")
+        );
+    }
+
+    #[test]
     fn finds_steamworks() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(!uses_steamworks(tmp.path()));
@@ -825,6 +913,7 @@ mod tests {
             notes: Vec::new(),
             make_executable: None,
             steam_home: None,
+            windows_32bit: false,
         }
     }
 

@@ -36,6 +36,8 @@ pub struct Ipc {
 
 struct Inner {
     path: PathBuf,
+    /// Sent to games as [`Session::userdata`].
+    userdata: PathBuf,
     /// Tokens of started games, and their app ids.
     tokens: Mutex<HashMap<String, u32>>,
     account: watch::Sender<Account>,
@@ -43,8 +45,9 @@ struct Inner {
 
 impl Ipc {
     /// Listens at `path`, replacing a socket left over from an earlier run.
-    /// Fails if another rusty-vapor is listening there. Call within a tokio runtime.
-    pub fn start(path: PathBuf) -> io::Result<Ipc> {
+    /// Games are told to keep their files under `userdata`. Fails if another
+    /// rusty-vapor is listening there. Call within a tokio runtime.
+    pub fn start(path: PathBuf, userdata: PathBuf) -> io::Result<Ipc> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
             set_mode(dir, 0o700)?;
@@ -62,6 +65,7 @@ impl Ipc {
         set_mode(&path, 0o600)?;
         let inner = Arc::new(Inner {
             path,
+            userdata,
             tokens: Mutex::default(),
             account: watch::Sender::new(Account::default()),
         });
@@ -95,7 +99,7 @@ impl Ipc {
 }
 
 /// The session `appid` is told about on connecting.
-fn session(account: &Account, appid: u32) -> Session {
+fn session(account: &Account, appid: u32, userdata: &Path) -> Session {
     let mut owned_apps: Vec<u32> = account.apps.iter().map(|a| a.appid).collect();
     owned_apps.sort_unstable();
     owned_apps.dedup();
@@ -127,6 +131,7 @@ fn session(account: &Account, appid: u32) -> Session {
             })
             .collect(),
         country: account.country.clone(),
+        userdata: userdata.to_string_lossy().into_owned(),
     }
 }
 
@@ -165,7 +170,10 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
     let mut account = inner.account.subscribe();
     let (session, mut sent) = {
         let account = account.borrow_and_update();
-        (session(&account, appid), (account.logged_on, account.steamid))
+        (
+            session(&account, appid, &inner.userdata),
+            (account.logged_on, account.steamid),
+        )
     };
     write(&mut writer, &to_game::Msg::Session(session)).await?;
 
@@ -262,7 +270,7 @@ mod tests {
     #[tokio::test]
     async fn game_gets_its_session_and_logon_changes() {
         let tmp = tempfile::tempdir().unwrap();
-        let ipc = Ipc::start(tmp.path().join("run/ipc.sock")).unwrap();
+        let ipc = Ipc::start(tmp.path().join("run/ipc.sock"), tmp.path().join("userdata")).unwrap();
         ipc.update(|a| {
             a.steamid = 76561197960287930;
             a.persona_name = "Player".into();
@@ -300,6 +308,7 @@ mod tests {
         assert_eq!(session.installed.len(), 1);
         assert_eq!(session.installed[0].buildid, 7);
         assert_eq!(session.language, "english");
+        assert_eq!(Path::new(&session.userdata), tmp.path().join("userdata"));
         assert_eq!(
             second.msg,
             Some(to_game::Msg::Logon(Logon {
@@ -312,7 +321,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_token_is_turned_away() {
         let tmp = tempfile::tempdir().unwrap();
-        let ipc = Ipc::start(tmp.path().join("ipc.sock")).unwrap();
+        let ipc = Ipc::start(tmp.path().join("ipc.sock"), tmp.path().join("userdata")).unwrap();
         let token = ipc.register(10);
         ipc.forget(&token);
         let path = ipc.path().to_path_buf();
@@ -331,8 +340,8 @@ mod tests {
         let path = tmp.path().join("ipc.sock");
         // A socket file nobody listens on, as after a crash.
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
-        let ipc = Ipc::start(path.clone()).unwrap();
-        let err = Ipc::start(path).err().unwrap();
+        let ipc = Ipc::start(path.clone(), tmp.path().into()).unwrap();
+        let err = Ipc::start(path, tmp.path().into()).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
         drop(ipc);
     }

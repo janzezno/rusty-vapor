@@ -29,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marked "Windows version".
 - Playing installed games: "Play" starts a game (with "More…" for its other
   launch options) and "Stop" closes it. Steam shows the account as in-game and
-  counts playtime. Starting works offline too.
+  counts playtime. Starting works offline too. File names in Steam's launch
+  options are matched ignoring case, as on Windows.
 - On Linux, Windows versions run through a Proton build found on this machine
   (from the official client or `~/.local/share/rusty-vapor/compat`), picked per
   game. Each game gets its own Wine prefix.
@@ -37,8 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inside it, when the official client has it installed.
 - Each game's output goes to a log file in `~/.local/share/rusty-vapor/logs`.
   A game that closes right after starting says so, with the log's path.
-- Games that use the Steamworks API are marked "May need Steam", as they
-  usually only start while a Steam client is running.
+- On Linux (x86-64), games that use the Steamworks API start without the
+  official client: rusty-vapor gives them its own `libsteamclient.so`, which
+  tells them about the account, owned DLC, installed games and the language,
+  and when rusty-vapor signs in or out. Each game sees it through a private
+  `~/.steam`, so the official client's folder is never touched. 32-bit
+  Windows games run in Proton's WoW64 mode so that they get it too. Where that
+  isn't possible, such games are marked "May need Steam".
 
 ### Changed
 

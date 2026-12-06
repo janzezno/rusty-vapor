@@ -46,8 +46,10 @@ pub struct LaunchInfo {
     pub compat_tools: Vec<String>,
     /// The Proton build picked for each game; games not listed use the default.
     pub compat_choices: HashMap<u32, String>,
-    /// Installed games that ship the Steamworks API and likely need a Steam client.
+    /// Installed games that ship the Steamworks API and so need a Steam client.
     pub steamworks: HashSet<u32>,
+    /// Whether games get rusty-vapor's steamclient shim, which stands in for one.
+    pub has_shim: bool,
 }
 
 /// What games are told about the account, through the shim.
@@ -123,7 +125,7 @@ impl Games {
         tracing::info!(shim = %shim.display(), "found the steamclient shim");
         #[cfg(target_os = "linux")]
         if let Some(data) = &self.data {
-            match crate::ipc::Ipc::start(data.join("run").join("ipc.sock")) {
+            match crate::ipc::Ipc::start(data.join("run").join("ipc.sock"), data.join("userdata")) {
                 Ok(ipc) => self.ipc = Some(ipc),
                 Err(err) => tracing::warn!(%err, "can't listen for games; Steamworks games will need a Steam client"),
             }
@@ -157,6 +159,7 @@ impl Games {
                 .map(|(appid, name)| (appid, name.to_owned()))
                 .collect(),
             steamworks: self.steamworks.clone(),
+            has_shim: self.has_shim(),
         })
     }
 
@@ -233,6 +236,14 @@ impl Games {
                         plan.steam_home = Some(home);
                         plan.env.push((game_ipc::ENV_SOCKET, socket.into_os_string()));
                         plan.env.push((game_ipc::ENV_TOKEN, token.into()));
+                        // Otherwise Proton gives a 32-bit game the official
+                        // client's 32-bit library, which needs that client running.
+                        if plan.windows_32bit && std::env::var_os("PROTON_USE_WOW64").is_none() {
+                            plan.env.push(("PROTON_USE_WOW64", "1".into()));
+                            notes.push(
+                                "32-bit Windows game: Proton runs it in WoW64 mode, so it loads our steamclient".into(),
+                            );
+                        }
                     }
                     Err(err) => {
                         tracing::warn!(appid, %err, "could not set up ~/.steam for the game");

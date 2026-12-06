@@ -564,11 +564,12 @@ fn game_controls<'a>(
         }
         None => {}
     }
-    if state.info.steamworks.contains(&id) {
+    if state.info.steamworks.contains(&id) && !state.info.has_shim {
         r = r.push(hint(
             note("May need Steam"),
-            "This game uses the Steamworks API. Such games usually only start while a Steam client \
-             is running. rusty-vapor can't stand in for one yet.",
+            "This game uses the Steamworks API, which needs a Steam client. rusty-vapor's stand-in \
+             (libsteamclient.so, built by `cargo build --release`) wasn't found next to the \
+             program, so the game may only start while the official client is running.",
         ));
     }
 

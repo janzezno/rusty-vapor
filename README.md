@@ -30,10 +30,15 @@ Early. Working today:
   Proton build that is already installed (see below), chosen per game. While a
   game runs, Steam shows you as in-game and counts playtime.
 
-Most games use the Steamworks API, and those only start while a Steam client is
-running. rusty-vapor can't stand in for one yet, so for now that limits it to
-games without Steamworks (the library notes these as "May need Steam").
-That is the next thing to build.
+Most games use the Steamworks API, which expects a running Steam client. On
+Linux (x86-64), rusty-vapor gives these games a stand-in of its own,
+`libsteamclient.so`, so they start without the official client and see your
+account, the DLC you own and where games are installed. Not there yet:
+achievements and stats, auth tickets (needed by most online multiplayer) and
+Steam Cloud. Each game gets the stand-in through a private view of `~/.steam`,
+which needs unprivileged user namespaces (allowed on Arch and Fedora, restricted
+by default on Ubuntu 24.04). Where it can't be used, Steamworks games are marked
+"May need Steam" and need the official client running.
 
 ### Proton
 
@@ -74,6 +79,8 @@ the official client's folders.
 | `steam-auth` | Login flow and token storage |
 | `steam-content` | Depot keys, manifests, CDN chunk downloads (decrypt, decompress, verify), writing installs |
 | `steam-core` | Background client task (sign-in, reconnects), library loading and cache, install queue and library folder, launching games and Proton, VDF |
+| `game-ipc` | Messages between rusty-vapor and the stand-in `steamclient` games load |
+| `steamclient` | The stand-in `libsteamclient.so`: Steamworks interfaces answered from rusty-vapor |
 | `app` | The iced desktop app (binary `rusty-vapor`) |
 
 ## Building and running
@@ -84,10 +91,13 @@ Linux, Windows and macOS are built and tested in CI.
 ```sh
 git clone https://github.com/janzezno/rusty-vapor
 cd rusty-vapor
+cargo build --release
 cargo run -p app --release
 ```
 
-The binary ends up at `target/release/rusty-vapor`. Set `RUST_LOG=debug` for verbose logs.
+The binary ends up at `target/release/rusty-vapor`, next to `libsteamclient.so`,
+where it looks for it (or set `RUSTY_VAPOR_STEAMCLIENT` to its path).
+`cargo run -p app` alone doesn't build `libsteamclient.so`. Set `RUST_LOG=debug` for verbose logs.
 
 ## Testing
 

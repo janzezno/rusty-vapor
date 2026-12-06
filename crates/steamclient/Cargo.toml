@@ -1,0 +1,21 @@
+[package]
+name = "steamclient"
+description = "A steamclient.so of our own that games load, answering Steamworks calls through rusty-vapor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the libsteamclient.so games load. rlib: so the tests can call it.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+game-ipc = { version = "0.1.0", path = "../game-ipc" }
+
+[dev-dependencies]
+tempfile = "3"

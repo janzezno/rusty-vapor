@@ -39,10 +39,13 @@ Exports that games' `libsteam_api` resolves from the client: `CreateInterface`,
 ## Proton
 
 - Proton 10 `lsteamclient.so` (the Linux side of `lsteamclient.dll`) loads
-  `$HOME/.steam/sdk64/steamclient.so`. It has `wow64_*` thunks: 32-bit Windows
-  games use the same 64-bit library. It calls our vtables with the Linux ABI.
-- Proton 8 loads `$HOME/.steam/sdk32/steamclient.so` for 32-bit Windows games
-  (an i386 `lsteamclient.dll.so`). Without a 32-bit shim, those need Proton 10+.
+  `$HOME/.steam/sdk64/steamclient.so` and calls our vtables with the Linux ABI.
+  It has `wow64_*` thunks, so 32-bit Windows games can use the same 64-bit
+  library, but only in Wine's new WoW64 mode (`PROTON_USE_WOW64=1`).
+- By default (Proton 8 to 11, checked with 911 Operator under Proton 11) a
+  32-bit Windows game uses the i386 `lsteamclient.so`, which loads
+  `$HOME/.steam/sdk32/steamclient.so`. Proton turns WoW64 on by itself for a
+  short list of games only.
 - At startup Proton's `steam.exe` calls `steamclient_init_registry`, which
   calls `setup_steam_registry` through `SteamClient017`:
   `GetISteamUtils(pipe, "SteamUtils009")`, then `GetAppID` and
@@ -83,11 +86,31 @@ json.dump({k: dict(sorted(v.items(), key=lambda x: x[1])) for k, v in out.items(
 '
 ```
 
-Versions used by games found installed, and so implemented first:
+Versions used by games found installed:
 `SteamClient017/020/021`, `SteamUser018/022/023`,
 `STEAMAPPS_INTERFACE_VERSION007/008`, `SteamUtils007/009/010`,
 `SteamFriends015/017`, `STEAMUSERSTATS_INTERFACE_VERSION011/012/013`,
 `STEAMREMOTESTORAGE_INTERFACE_VERSION013/016`.
+
+The shim (`crates/steamclient`) has tables for every version Proton 10 knows
+from about SDK 1.1x on: `SteamClient012`–`023`, `SteamUser012`–`023`,
+`STEAMAPPS_INTERFACE_VERSION004`–`009`, `SteamUtils004`–`011` and
+`SteamFriends009`–`018`. Older games still use older ones (911 Operator's
+`steam_api.dll` creates its pipe through `SteamClient014`). Every other version gets an object whose
+methods all return 0 (`ISteamUGC021` has the longest table, 99 methods), and
+the game log names it. `Steam_IsKnownInterface` says yes to every version:
+newer SDKs check each version they use and refuse to start on the first "no".
+
+## Checked against real `libsteam_api.so` builds
+
+With `HOME` pointing at a folder whose `.steam` holds `steam.pid` and the shim,
+and a stand-in for rusty-vapor's socket, both the older SDK in Golf With Your
+Friends (`SteamAPI_Init`) and the newer one in steamworks.js
+(`SteamAPI_InitFlat`, which checks interface versions) start, return the
+session's steam id, language, persona name and app id, run callbacks, and shut
+down. At start-up they ask for `SteamController008` and `SteamInput006`, which
+get the do-nothing object. `SteamAPI_Shutdown` may `dlclose` the client, so the
+shim is linked with `-z nodelete`: its reader thread keeps running code from it.
 
 ## How rusty-vapor uses this
 
