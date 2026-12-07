@@ -79,6 +79,8 @@ enum Message {
     /// Ask before uninstalling (`Some`), or drop the question (`None`).
     AskUninstall(Option<u32>),
     Uninstall(u32),
+    /// Open the game's install folder in the file manager.
+    BrowseFiles(u32),
     Launch(u32, LaunchOption),
     Stop(u32),
     SetCompatTool(u32, String),
@@ -156,6 +158,8 @@ struct App {
     last_played: Arc<HashMap<u32, u64>>,
     /// The app whose row asks "Uninstall?".
     confirm_uninstall: Option<u32>,
+    /// Why the file manager didn't open, and for which app.
+    browse_error: Option<(u32, String)>,
     /// The library row under the pointer.
     hovered: Option<(u32, library::Spot)>,
     /// Pictures on disk.
@@ -208,6 +212,7 @@ impl App {
             launch_info: Arc::default(),
             last_played: Arc::default(),
             confirm_uninstall: None,
+            browse_error: None,
             hovered: None,
             art: Arc::default(),
             art_requested: HashSet::new(),
@@ -321,6 +326,7 @@ impl App {
                 self.confirm_uninstall = None;
                 self.send(Command::Uninstall(appid));
             }
+            Message::BrowseFiles(appid) => self.browse_files(appid),
             Message::Launch(appid, option) => self.send(Command::Launch { appid, option }),
             Message::Stop(appid) => self.send(Command::Stop(appid)),
             Message::SetCompatTool(appid, tool) => self.send(Command::SetCompatTool {
@@ -351,6 +357,7 @@ impl App {
                 self.page = Page::Game(appid);
                 self.hovered = None;
                 self.confirm_uninstall = None;
+                self.browse_error = None;
                 self.want_these([ArtKind::Hero, ArtKind::Logo, ArtKind::Cover].map(|kind| (appid, kind)));
                 self.request_achievements(appid);
             }

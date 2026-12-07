@@ -1,11 +1,15 @@
 //! A game's page: hero banner, action bar, and what to manage or see.
 
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
 use iced::widget::{button, column, container, image, pick_list, progress_bar, row, scrollable, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill};
 use steam_core::art::ArtKind;
 use steam_core::depots::Platform;
 use steam_core::games::GameState;
 use steam_core::installer::InstallState;
+use steam_core::installs::LibraryFolder;
 use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
 
@@ -231,12 +235,12 @@ impl App {
             }
         }
 
-        let mut buttons = row![hint(
+        let mut buttons = row![
             button(icon_label(icons::FOLDER_OPEN, "Browse local files", 13))
                 .padding([5, 12])
-                .style(theme::quiet_on_card),
-            "Coming later",
-        )]
+                .style(theme::quiet_on_card)
+                .on_press_maybe(installed.then_some(Message::BrowseFiles(id)))
+        ]
         .spacing(8);
         if installed
             || matches!(
@@ -260,8 +264,25 @@ impl App {
             }
         }
         items = items.push(buttons.align_y(Center).wrap().vertical_spacing(8));
+        if let Some((_, error)) = self.browse_error.as_ref().filter(|(appid, _)| *appid == id) {
+            items = items.push(
+                text(error)
+                    .size(12)
+                    .style(theme::colored(theme::DANGER))
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            );
+        }
 
         container(items).padding(16).width(Fill).style(theme::card).into()
+    }
+
+    /// Opens `appid`'s install folder in the desktop's file manager, or keeps
+    /// why it couldn't for the game page to show.
+    pub(crate) fn browse_files(&mut self, appid: u32) {
+        self.browse_error = install_folder(appid)
+            .and_then(|folder| open_folder(&folder))
+            .err()
+            .map(|error| (appid, error));
     }
 
     /// Friends who are in this game right now.
@@ -362,6 +383,42 @@ impl App {
         }
         container(items).padding(16).width(Fill).style(theme::card).into()
     }
+}
+
+/// Where `appid` is installed, from its `.acf` in the library folder. Reads
+/// the disk: one small file.
+fn install_folder(appid: u32) -> Result<PathBuf, String> {
+    let library = LibraryFolder::default_location().ok_or("Can't find the library folder.")?;
+    let app = library
+        .read_acf(appid)
+        .ok_or("Can't find where this game is installed.")?;
+    library
+        .install_path(&app.installdir)
+        .map_err(|error| format!("Can't open the install folder: {error}"))
+}
+
+/// Starts the desktop's file manager on `folder` without waiting for it.
+fn open_folder(folder: &Path) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(opener)
+        .arg(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Can't start {opener}: {error}"))?;
+    // Reap it off the UI thread so it doesn't linger as a zombie. Its exit
+    // status says nothing useful: `explorer` exits with 1 even when it worked.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// The main thing to do with a game, as a big button.

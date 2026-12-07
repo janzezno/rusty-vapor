@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each release has a build for Linux on x86-64 to download, with the app and
   its `libsteamclient.so` together in one archive. The archive includes
   `THIRD-PARTY-LICENSES.txt` with the licence of every crate built into them.
+- **Browse local files** on a game's page opens its install folder in the
+  file manager.
 
 ### Fixed
 
