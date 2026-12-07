@@ -20,6 +20,7 @@ futures-util = "0.3.34"
 lzma-rs = "0.3.0"
 prost = "0.14.6"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+sha1 = "0.11.0"
 steam-net = { version = "0.1.0", path = "../steam-net" }
 steam-proto = { version = "0.1.0", path = "../steam-proto" }
 thiserror = "2.0.21"
@@ -32,6 +33,5 @@ libc = "0.2.191"
 
 [dev-dependencies]
 lzma-rs = "0.3.0"
-sha1 = "0.11.0"
 tempfile = "3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

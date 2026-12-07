@@ -104,16 +104,25 @@ pub struct DownloadSummary<'a> {
 
 pub fn status_bar<'a>(downloads: DownloadSummary<'a>, unread: u32, friends_open: bool) -> Element<'a, Message> {
     let summary: Element<'a, Message> = match downloads.active {
-        Some((name, InstallState::Downloading { done, total, rate })) => {
+        Some((
+            name,
+            state @ (InstallState::Downloading { done, total, rate, .. }
+            | InstallState::Verifying { done, total, rate, .. }),
+        )) => {
             let percent = crate::library::percent(*done, *total);
+            let glyph = if matches!(state, InstallState::Verifying { .. }) {
+                icons::SHIELD_CHECK
+            } else {
+                icons::DOWNLOAD
+            };
             row![
-                icon(icons::DOWNLOAD, 15).style(theme::colored(theme::ACCENT_HOVER)),
+                icon(glyph, 15).style(theme::colored(theme::ACCENT_HOVER)),
                 container(one_line(text(name).size(theme::META).font(theme::MEDIUM))).max_width(260),
                 progress_bar(0.0..=100.0, percent)
                     .length(140)
                     .girth(4)
                     .style(theme::progress),
-                text(format!("{percent:.0}% · {}/s", crate::library::human_size(*rate)))
+                text(crate::library::progress_note(state, percent, *rate))
                     .size(12)
                     .style(theme::muted),
             ]

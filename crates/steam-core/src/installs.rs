@@ -59,6 +59,9 @@ pub struct InstalledDepot {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     pub depots: BTreeMap<u32, DepotProgress>,
+    /// A check of the installed files, not an install: each depot's `done`
+    /// holds the files found intact or already repaired.
+    pub verify: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -221,7 +224,8 @@ impl LibraryFolder {
                 ))
             })
             .collect();
-        Some(Progress { depots })
+        let verify = root.get("verify").and_then(Vdf::as_i64) == Some(1);
+        Some(Progress { depots, verify })
     }
 
     pub fn write_progress(&self, appid: u32, progress: &Progress) -> io::Result<()> {
@@ -242,7 +246,11 @@ impl LibraryFolder {
                 )
             })
             .collect();
-        let root = Vdf::Map(vec![("depots".into(), Vdf::Map(depots))]);
+        let mut root = vec![("depots".into(), Vdf::Map(depots))];
+        if progress.verify {
+            root.push(("verify".into(), Vdf::Str("1".into())));
+        }
+        let root = Vdf::Map(root);
         write_atomic(&self.progress_path(appid), vdf::to_text("rvstate", &root).as_bytes())
     }
 
@@ -397,10 +405,17 @@ mod tests {
                     },
                 ),
             ]),
+            verify: false,
         };
         lib.write_progress(10, &progress).unwrap();
         assert!(lib.has_progress(10));
-        assert_eq!(lib.read_progress(10), Some(progress));
+        assert_eq!(lib.read_progress(10), Some(progress.clone()));
+        let checking = Progress {
+            verify: true,
+            ..progress
+        };
+        lib.write_progress(10, &checking).unwrap();
+        assert_eq!(lib.read_progress(10), Some(checking));
         lib.clear_progress(10).unwrap();
         assert!(!lib.has_progress(10));
     }

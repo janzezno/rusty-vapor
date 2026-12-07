@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `THIRD-PARTY-LICENSES.txt` with the licence of every crate built into them.
 - **Browse local files** on a game's page opens its install folder in the
   file manager.
+- **Verify files** on a game's page checks every installed file against
+  Steam's file list and downloads again only the parts that are damaged or
+  missing. It can be paused and resumed like a download.
 
 ### Fixed
 

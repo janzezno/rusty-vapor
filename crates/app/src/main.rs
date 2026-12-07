@@ -81,6 +81,8 @@ enum Message {
     Uninstall(u32),
     /// Open the game's install folder in the file manager.
     BrowseFiles(u32),
+    /// Check the game's files and repair what doesn't match.
+    Verify(u32),
     Launch(u32, LaunchOption),
     Stop(u32),
     SetCompatTool(u32, String),
@@ -160,6 +162,8 @@ struct App {
     confirm_uninstall: Option<u32>,
     /// Why the file manager didn't open, and for which app.
     browse_error: Option<(u32, String)>,
+    /// How many entries each file check this session repaired.
+    verified: HashMap<u32, usize>,
     /// The library row under the pointer.
     hovered: Option<(u32, library::Spot)>,
     /// Pictures on disk.
@@ -213,6 +217,7 @@ impl App {
             last_played: Arc::default(),
             confirm_uninstall: None,
             browse_error: None,
+            verified: HashMap::new(),
             hovered: None,
             art: Arc::default(),
             art_requested: HashSet::new(),
@@ -319,7 +324,11 @@ impl App {
                 };
                 return operation::scroll_by(library::list_id(), scrollable::AbsoluteOffset { x: 0.0, y: -y });
             }
-            Message::Install(appid) => self.send(Command::Install(appid)),
+            Message::Install(appid) => {
+                // An install or update ends as "Installed", not as a file check.
+                self.verified.remove(&appid);
+                self.send(Command::Install(appid));
+            }
             Message::Pause(appid) => self.send(Command::Pause(appid)),
             Message::AskUninstall(appid) => self.confirm_uninstall = appid,
             Message::Uninstall(appid) => {
@@ -327,6 +336,10 @@ impl App {
                 self.send(Command::Uninstall(appid));
             }
             Message::BrowseFiles(appid) => self.browse_files(appid),
+            Message::Verify(appid) => {
+                self.verified.remove(&appid);
+                self.send(Command::Verify(appid));
+            }
             Message::Launch(appid, option) => self.send(Command::Launch { appid, option }),
             Message::Stop(appid) => self.send(Command::Stop(appid)),
             Message::SetCompatTool(appid, tool) => self.send(Command::SetCompatTool {
@@ -476,6 +489,9 @@ impl App {
                     return self.scroll_to_top();
                 }
                 self.want_art();
+            }
+            Update::Verified { appid, repaired } => {
+                self.verified.insert(appid, repaired);
             }
             Update::Installs(installs) => {
                 for (appid, state) in installs.iter() {
@@ -680,7 +696,7 @@ impl App {
         let active = self
             .installs
             .iter()
-            .find(|(_, s)| matches!(s, InstallState::Downloading { .. }))
+            .find(|(_, s)| matches!(s, InstallState::Downloading { .. } | InstallState::Verifying { .. }))
             .or_else(|| self.installs.iter().find(|(_, s)| matches!(s, InstallState::Preparing)))
             .map(|(&appid, state)| (name(appid), state));
         let queued = self

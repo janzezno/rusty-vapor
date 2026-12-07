@@ -38,7 +38,7 @@ impl App {
         let mut wanted = Vec::new();
         for (&appid, state) in self.installs.iter() {
             match state {
-                InstallState::Downloading { .. } | InstallState::Preparing => {
+                InstallState::Downloading { .. } | InstallState::Verifying { .. } | InstallState::Preparing => {
                     wanted.push((appid, ArtKind::Hero));
                     wanted.push((appid, ArtKind::Cover));
                 }
@@ -51,7 +51,12 @@ impl App {
     }
 
     pub(crate) fn downloads_view(&self) -> Element<'_, Message> {
-        let active = self.installs_where(|s| matches!(s, InstallState::Downloading { .. } | InstallState::Preparing));
+        let active = self.installs_where(|s| {
+            matches!(
+                s,
+                InstallState::Downloading { .. } | InstallState::Verifying { .. } | InstallState::Preparing
+            )
+        });
         let queued = self.installs_where(|s| matches!(s, InstallState::Queued));
         let paused = self.installs_where(|s| matches!(s, InstallState::Paused(_)));
         let failed = self.installs_where(|s| matches!(s, InstallState::Failed(_)));
@@ -145,7 +150,7 @@ impl App {
         };
 
         let (percent, line): (f32, String) = match state {
-            InstallState::Downloading { done, total, rate } => {
+            InstallState::Downloading { done, total, rate, .. } | InstallState::Verifying { done, total, rate, .. } => {
                 let percent = crate::library::percent(*done, *total);
                 let left = total.saturating_sub(*done);
                 let eta = if *rate > 0 {
@@ -153,10 +158,24 @@ impl App {
                 } else {
                     String::new()
                 };
+                let (what, found) = match state {
+                    InstallState::Verifying { damaged: 0, .. } => ("Checking files: ".to_owned(), String::new()),
+                    InstallState::Verifying { damaged, .. } => (
+                        "Checking files: ".to_owned(),
+                        format!(" · {} so far", crate::library::damaged_files(*damaged)),
+                    ),
+                    InstallState::Downloading {
+                        repairing: Some(count), ..
+                    } => (
+                        format!("Repairing {}: ", crate::library::damaged_files(*count)),
+                        String::new(),
+                    ),
+                    _ => (String::new(), String::new()),
+                };
                 (
                     percent,
                     format!(
-                        "{} of {} · {}/s{eta}",
+                        "{what}{} of {} · {}/s{eta}{found}",
                         human_size(*done),
                         human_size(*total),
                         human_size(*rate)
@@ -175,7 +194,7 @@ impl App {
                 ]
                 .spacing(2)
                 .width(Fill),
-                if matches!(state, InstallState::Downloading { .. }) {
+                if matches!(state, InstallState::Downloading { .. } | InstallState::Verifying { .. }) {
                     text(format!("{percent:.0}%")).size(theme::TITLE).font(theme::BOLD)
                 } else {
                     text("")
@@ -249,9 +268,14 @@ impl App {
     }
 
     fn finished_row<'a>(&'a self, appid: u32) -> Element<'a, Message> {
+        let status = match self.verified.get(&appid) {
+            None => "Installed".to_owned(),
+            Some(0) => "Files checked: all intact".to_owned(),
+            Some(&n) => format!("Files checked: {} repaired", crate::library::damaged_files(n)),
+        };
         self.game_row(
             appid,
-            note("Installed").into(),
+            note(status).into(),
             small(icon_label(icons::LIBRARY, "Open", 13), Message::OpenGame(appid))
                 .style(theme::quiet)
                 .into(),
@@ -299,7 +323,10 @@ fn duration(seconds: u64) -> String {
 pub fn in_progress(state: &InstallState) -> bool {
     matches!(
         state,
-        InstallState::Queued | InstallState::Preparing | InstallState::Downloading { .. }
+        InstallState::Queued
+            | InstallState::Preparing
+            | InstallState::Verifying { .. }
+            | InstallState::Downloading { .. }
     )
 }
 

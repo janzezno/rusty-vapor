@@ -13,7 +13,7 @@ use steam_core::installs::LibraryFolder;
 use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
 
-use crate::library::{Choice, human_size, note, small};
+use crate::library::{Choice, note, small};
 use crate::shell::Page;
 use crate::ui::{ago, avatar, caps, hint, icon, icon_button, icon_label, placeholder, presence_color, seeded_color};
 use crate::{App, Message, icons, theme};
@@ -186,11 +186,13 @@ impl App {
         .into()
     }
 
-    /// Launch options, compatibility tool and uninstall.
+    /// Launch options, compatibility tool, file check and uninstall.
     fn manage<'a>(&'a self, app: &'a OwnedApp) -> Element<'a, Message> {
         let id = app.appid;
         let mut items = column![caps("Manage")].spacing(12);
         let installed = matches!(self.installs.get(&id), Some(InstallState::Installed { .. }));
+        // Its files may be open or changing while it runs.
+        let running = matches!(self.games.get(&id), Some(GameState::Running | GameState::Stopping));
 
         if let Some(InstallState::Installed { windows_build, .. }) = self.installs.get(&id) {
             let platform = if *windows_build {
@@ -239,7 +241,11 @@ impl App {
             button(icon_label(icons::FOLDER_OPEN, "Browse local files", 13))
                 .padding([5, 12])
                 .style(theme::quiet_on_card)
-                .on_press_maybe(installed.then_some(Message::BrowseFiles(id)))
+                .on_press_maybe(installed.then_some(Message::BrowseFiles(id))),
+            button(icon_label(icons::SHIELD_CHECK, "Verify files", 13))
+                .padding([5, 12])
+                .style(theme::quiet_on_card)
+                .on_press_maybe((installed && !running).then_some(Message::Verify(id))),
         ]
         .spacing(8);
         if installed
@@ -264,6 +270,13 @@ impl App {
             }
         }
         items = items.push(buttons.align_y(Center).wrap().vertical_spacing(8));
+        if let (Some(&repaired), true) = (self.verified.get(&id), installed) {
+            items = items.push(note(match repaired {
+                0 => "Checked: all files are intact.".to_owned(),
+                1 => "Checked: 1 damaged or missing file was repaired.".to_owned(),
+                n => format!("Checked: {n} damaged or missing files were repaired."),
+            }));
+        }
         if let Some((_, error)) = self.browse_error.as_ref().filter(|(appid, _)| *appid == id) {
             items = items.push(
                 text(error)
@@ -455,7 +468,10 @@ fn main_action<'a>(
         .spacing(8)
         .align_y(Center)
         .into(),
-        Some(InstallState::Downloading { done, total, rate }) => {
+        Some(
+            state @ (InstallState::Downloading { done, total, rate, .. }
+            | InstallState::Verifying { done, total, rate, .. }),
+        ) => {
             let percent = crate::library::percent(*done, *total);
             row![
                 column![
@@ -463,7 +479,7 @@ fn main_action<'a>(
                         .length(ACTION_WIDTH)
                         .girth(6)
                         .style(theme::progress),
-                    note(format!("{percent:.0}% · {}/s", human_size(*rate))),
+                    note(crate::library::progress_note(state, percent, *rate)),
                 ]
                 .spacing(6),
                 icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),

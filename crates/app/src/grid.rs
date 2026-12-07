@@ -15,7 +15,7 @@ use steam_core::installer::InstallState;
 use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
 
-use crate::library::{RowState, SCROLLBAR, Show, Spot, demo_of, human_size, list_id, note, small};
+use crate::library::{RowState, SCROLLBAR, Show, Spot, demo_of, list_id, note, small};
 use crate::ui::{ago, caps, icon_button, icon_label, seeded_color};
 use crate::{App, Message, icons, theme};
 
@@ -302,7 +302,12 @@ fn card<'a>(
     let installed = crate::library::is_installed(state.install);
     let working = matches!(
         state.install,
-        Some(InstallState::Queued | InstallState::Preparing | InstallState::Downloading { .. })
+        Some(
+            InstallState::Queued
+                | InstallState::Preparing
+                | InstallState::Verifying { .. }
+                | InstallState::Downloading { .. }
+        )
     );
     let opacity = if installed || state.hovered { 1.0_f32 } else { 0.8 };
 
@@ -549,12 +554,15 @@ fn action<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
             note("Preparing…").width(Fill).into(),
             icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
         ]),
-        Some(InstallState::Downloading { done, total, rate }) => {
+        Some(
+            state @ (InstallState::Downloading { done, total, rate, .. }
+            | InstallState::Verifying { done, total, rate, .. }),
+        ) => {
             let percent = crate::library::percent(*done, *total);
             column![
                 progress_bar(0.0..=100.0, percent).girth(5).style(theme::progress),
                 line(vec![
-                    note(format!("{percent:.0}% · {}/s", human_size(*rate)))
+                    note(crate::library::progress_note(state, percent, *rate))
                         .width(Fill)
                         .into(),
                     icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),

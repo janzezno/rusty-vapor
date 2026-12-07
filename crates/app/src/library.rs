@@ -92,10 +92,29 @@ pub fn is_installed(state: Option<&InstallState>) -> bool {
             InstallState::Installed { .. }
                 | InstallState::Queued
                 | InstallState::Preparing
+                | InstallState::Verifying { .. }
                 | InstallState::Downloading { .. }
                 | InstallState::Paused(_)
         )
     )
+}
+
+/// The short line under a progress bar: the percentage, and the speed of a
+/// download or that files are being checked or repaired.
+pub fn progress_note(state: &InstallState, percent: f32, rate: u64) -> String {
+    match state {
+        InstallState::Verifying { .. } => format!("Checking · {percent:.0}%"),
+        InstallState::Downloading { repairing: Some(_), .. } => format!("Repairing · {percent:.0}%"),
+        _ => format!("{percent:.0}% · {}/s", human_size(rate)),
+    }
+}
+
+/// "1 damaged file", "3 damaged files".
+pub fn damaged_files(count: usize) -> String {
+    match count {
+        1 => "1 damaged file".to_owned(),
+        n => format!("{n} damaged files"),
+    }
 }
 
 impl App {
@@ -553,7 +572,10 @@ fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, 
             note("Preparing…").into(),
             icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
         ]),
-        Some(InstallState::Downloading { done, total, rate }) => {
+        Some(
+            state @ (InstallState::Downloading { done, total, rate, .. }
+            | InstallState::Verifying { done, total, rate, .. }),
+        ) => {
             let percent = crate::library::percent(*done, *total);
             line(vec![
                 progress_bar(0.0..=100.0, percent)
@@ -561,9 +583,7 @@ fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, 
                     .girth(6)
                     .style(theme::progress)
                     .into(),
-                note(format!("{percent:.0}% · {}/s", human_size(*rate)))
-                    .width(110)
-                    .into(),
+                note(progress_note(state, percent, *rate)).width(110).into(),
                 icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
             ])
         }

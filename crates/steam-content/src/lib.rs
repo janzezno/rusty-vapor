@@ -4,6 +4,7 @@
 //! - [`cdn`]: content servers, and fetching manifests and chunks over HTTP.
 //! - [`manifest`]: a depot version's file list. [`chunk`]: one piece of a file.
 //! - [`install`]: works out what an install or update has to do, and does it.
+//! - [`verify`]: checks installed files against their manifest and plans a repair.
 //!
 //! Nothing here knows about app info (VDF) or the UI: the caller picks the
 //! depots and manifests, this crate brings the files.
@@ -14,6 +15,7 @@ pub mod crypto;
 pub mod install;
 pub mod keys;
 pub mod manifest;
+pub mod verify;
 mod zip;
 
 pub use cdn::{CdnClient, CdnServer};

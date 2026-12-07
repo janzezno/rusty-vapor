@@ -176,7 +176,7 @@ pub fn safe_path(name: &str) -> Result<PathBuf> {
 }
 
 /// A symlink at `link` pointing to `target` must not lead out of the folder.
-fn check_link(link: &Path, target: &str) -> Result<()> {
+pub(crate) fn check_link(link: &Path, target: &str) -> Result<()> {
     let unsafe_link = || Error::UnsafePath(format!("{} -> {target}", link.display()));
     let target = target.replace('\\', "/");
     if target.starts_with('/') || target.contains(':') {
@@ -401,7 +401,15 @@ fn safe_dir(root: &Path, relative: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn safe_file(root: &Path, relative: &Path, create_parents: bool, allow_final_link: bool) -> io::Result<PathBuf> {
+/// `root.join(relative)`, after checking that no directory on the way is a
+/// link. `allow_final_link` lets the file itself be one, for callers that
+/// replace it or read it without following it.
+pub(crate) fn safe_file(
+    root: &Path,
+    relative: &Path,
+    create_parents: bool,
+    allow_final_link: bool,
+) -> io::Result<PathBuf> {
     if relative.as_os_str().is_empty() || !relative.components().all(|c| matches!(c, Component::Normal(_))) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe install path"));
     }
@@ -442,7 +450,7 @@ fn reject_symlink(path: &Path) -> io::Result<()> {
     }
 }
 
-fn open_existing(path: &Path, write: bool) -> io::Result<std::fs::File> {
+pub(crate) fn open_existing(path: &Path, write: bool) -> io::Result<std::fs::File> {
     reject_symlink(path)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(!write).write(write);

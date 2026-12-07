@@ -53,6 +53,10 @@ pub enum Command {
     /// Stop an install; installing again resumes it.
     Pause(u32),
     Uninstall(u32),
+    /// Check an installed app's files and repair what doesn't match. Waits
+    /// in the install queue; [`Command::Pause`] stops it and
+    /// [`Command::Install`] carries it on.
+    Verify(u32),
     /// Start an installed game with one of its launch options.
     Launch {
         appid: u32,
@@ -122,6 +126,12 @@ pub enum Update {
     Library(Arc<Vec<OwnedApp>>),
     /// Apps that are installed, queued or installing. Apps not listed are not installed.
     Installs(Arc<HashMap<u32, InstallState>>),
+    /// A check of an app's files finished: how many files, directories and
+    /// links it had to make again (0 when all were intact).
+    Verified {
+        appid: u32,
+        repaired: usize,
+    },
     /// Games that are running, stopping or failed to start. Games not listed aren't running.
     Games(Arc<HashMap<u32, GameState>>),
     /// Proton builds and choices, and which games need a Steam client.
@@ -719,9 +729,12 @@ impl Client {
                     }
                 },
                 (appid, result) = self.installer.finished() => {
-                    self.installer.on_finished(appid, result);
+                    let repaired = self.installer.on_finished(appid, result);
                     self.installer.start_next(&session(&online, &self.http));
                     self.tell_installs();
+                    if let Some(repaired) = repaired {
+                        self.tell(Update::Verified { appid, repaired });
+                    }
                     let installed = self.installer.ready_dirs().into_iter().filter(|(id, _)| *id == appid).collect();
                     self.games.check_steamworks(installed).await;
                     self.tell(Update::LaunchInfo(self.games.info()));
@@ -788,13 +801,14 @@ impl Client {
     async fn on_command(&mut self, command: Command, conn: Option<&Connection>) -> Changed {
         match command {
             // A running game's files stay as they are.
-            Command::Install(appid) | Command::Pause(appid) | Command::Uninstall(appid)
+            Command::Install(appid) | Command::Pause(appid) | Command::Uninstall(appid) | Command::Verify(appid)
                 if self.games.is_running(appid) =>
             {
                 Changed::default()
             }
             Command::Install(appid) => self.install_command(|i| i.enqueue(appid)),
             Command::Pause(appid) => self.install_command(|i| i.pause(appid)),
+            Command::Verify(appid) => self.install_command(|i| i.enqueue_verify(appid)),
             Command::Uninstall(appid) => {
                 self.installer.uninstall(appid).await;
                 self.install_command(|_| {})
