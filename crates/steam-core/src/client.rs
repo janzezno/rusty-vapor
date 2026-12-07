@@ -430,7 +430,9 @@ impl Client {
     ) -> Result<Option<Online>, Option<String>> {
         let confirmations = session.confirmations().to_vec();
         let mobile_approval = confirmations.contains(&Confirmation::DeviceConfirmation);
-        let code = confirmations.iter().find_map(|c| match c {
+        // A QR session lists DeviceCode too, but it is finished by scanning:
+        // asking for a code there would hide the QR code.
+        let code = confirmations.iter().filter(|_| !qr).find_map(|c| match c {
             Confirmation::DeviceCode => Some((CodeKind::Device, "Enter the code from the Steam mobile app".to_owned())),
             Confirmation::EmailCode { email_domain } => Some((
                 CodeKind::Email,

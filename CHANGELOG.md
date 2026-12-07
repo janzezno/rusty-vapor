@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   download files.
 - Library and update checks run without holding up game, download and social
   commands while Steam responds.
+- Signing in with a QR code shows the code, not a prompt for a mobile app code,
+  and draws it black on white; the dark theme had drawn it inverted.
+- The sign-in screens are centred in their card.
 
 ### Added
 

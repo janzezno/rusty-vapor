@@ -87,15 +87,20 @@ pub fn waiting<'a>(status: &'a str) -> Element<'a, Message> {
 
 pub fn qr(data: Option<&qr_code::Data>) -> Element<'_, Message> {
     let code: Element<'_, Message> = match data {
-        // A white frame keeps the code readable on the dark card.
-        Some(data) => container(qr_code(data).cell_size(6))
-            .padding(12)
-            .style(|_| container::Style {
-                background: Some(Color::WHITE.into()),
-                border: iced::border::rounded(theme::PANEL_RADIUS),
-                ..container::Style::default()
-            })
-            .into(),
+        // iced colours the code from the theme, which on our dark theme gives
+        // light cells on dark: an inverted code the Steam app can't read. Draw
+        // it black on white, with the white frame as its quiet zone.
+        Some(data) => container(qr_code(data).cell_size(6).style(|_| qr_code::Style {
+            cell: Color::BLACK,
+            background: Color::WHITE,
+        }))
+        .padding(12)
+        .style(|_| container::Style {
+            background: Some(Color::WHITE.into()),
+            border: iced::border::rounded(theme::PANEL_RADIUS),
+            ..container::Style::default()
+        })
+        .into(),
         None => text("Could not draw the QR code.").style(theme::muted).into(),
     };
     card(column![
@@ -197,7 +202,8 @@ fn card<'a>(content: iced::widget::Column<'a, Message>) -> Element<'a, Message> 
     backdrop(
         column![
             logo(),
-            container(content.spacing(16).align_x(Center))
+            // Fill, so short content is centred in the card, not on its left.
+            container(content.spacing(16).width(Fill).align_x(Center))
                 .width(400)
                 .padding(28)
                 .style(theme::login_card),
