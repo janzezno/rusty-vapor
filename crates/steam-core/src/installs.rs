@@ -62,6 +62,9 @@ pub struct Progress {
     /// A check of the installed files, not an install: each depot's `done`
     /// holds the files found intact or already repaired.
     pub verify: bool,
+    /// For a check: how many files its repair has written so far, over
+    /// every run of it. Directories and links it made aren't counted.
+    pub repaired: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -225,7 +228,16 @@ impl LibraryFolder {
             })
             .collect();
         let verify = root.get("verify").and_then(Vdf::as_i64) == Some(1);
-        Some(Progress { depots, verify })
+        let repaired = root
+            .get("repaired")
+            .and_then(Vdf::as_i64)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0);
+        Some(Progress {
+            depots,
+            verify,
+            repaired,
+        })
     }
 
     pub fn write_progress(&self, appid: u32, progress: &Progress) -> io::Result<()> {
@@ -249,6 +261,7 @@ impl LibraryFolder {
         let mut root = vec![("depots".into(), Vdf::Map(depots))];
         if progress.verify {
             root.push(("verify".into(), Vdf::Str("1".into())));
+            root.push(("repaired".into(), Vdf::Str(progress.repaired.to_string())));
         }
         let root = Vdf::Map(root);
         write_atomic(&self.progress_path(appid), vdf::to_text("rvstate", &root).as_bytes())
@@ -406,12 +419,14 @@ mod tests {
                 ),
             ]),
             verify: false,
+            repaired: 0,
         };
         lib.write_progress(10, &progress).unwrap();
         assert!(lib.has_progress(10));
         assert_eq!(lib.read_progress(10), Some(progress.clone()));
         let checking = Progress {
             verify: true,
+            repaired: 3,
             ..progress
         };
         lib.write_progress(10, &checking).unwrap();

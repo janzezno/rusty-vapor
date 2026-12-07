@@ -25,7 +25,7 @@ use shell::{Account, DownloadSummary, Page};
 use steam_core::art::{ArtIndex, ArtKind};
 use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
-use steam_core::installer::InstallState;
+use steam_core::installer::{InstallState, VerifyResult};
 use steam_core::launch::LaunchOption;
 use steam_core::{Achievement, Command, CommandSender, OwnedApp, Update};
 
@@ -162,8 +162,9 @@ struct App {
     confirm_uninstall: Option<u32>,
     /// Why the file manager didn't open, and for which app.
     browse_error: Option<(u32, String)>,
-    /// How many entries each file check this session repaired.
-    verified: HashMap<u32, usize>,
+    /// How the last file check of each app ended, while the app stays
+    /// installed.
+    verified: HashMap<u32, VerifyResult>,
     /// The library row under the pointer.
     hovered: Option<(u32, library::Spot)>,
     /// Pictures on disk.
@@ -324,11 +325,7 @@ impl App {
                 };
                 return operation::scroll_by(library::list_id(), scrollable::AbsoluteOffset { x: 0.0, y: -y });
             }
-            Message::Install(appid) => {
-                // An install or update ends as "Installed", not as a file check.
-                self.verified.remove(&appid);
-                self.send(Command::Install(appid));
-            }
+            Message::Install(appid) => self.send(Command::Install(appid)),
             Message::Pause(appid) => self.send(Command::Pause(appid)),
             Message::AskUninstall(appid) => self.confirm_uninstall = appid,
             Message::Uninstall(appid) => {
@@ -336,10 +333,7 @@ impl App {
                 self.send(Command::Uninstall(appid));
             }
             Message::BrowseFiles(appid) => self.browse_files(appid),
-            Message::Verify(appid) => {
-                self.verified.remove(&appid);
-                self.send(Command::Verify(appid));
-            }
+            Message::Verify(appid) => self.send(Command::Verify(appid)),
             Message::Launch(appid, option) => self.send(Command::Launch { appid, option }),
             Message::Stop(appid) => self.send(Command::Stop(appid)),
             Message::SetCompatTool(appid, tool) => self.send(Command::SetCompatTool {
@@ -490,8 +484,13 @@ impl App {
                 }
                 self.want_art();
             }
-            Update::Verified { appid, repaired } => {
-                self.verified.insert(appid, repaired);
+            Update::Verified { appid, result } => {
+                if !matches!(result, VerifyResult::Done { .. }) {
+                    // Not completed: it shows with the paused or failed
+                    // downloads instead.
+                    self.finished.retain(|id| *id != appid);
+                }
+                self.verified.insert(appid, result);
             }
             Update::Installs(installs) => {
                 for (appid, state) in installs.iter() {
@@ -501,6 +500,10 @@ impl App {
                         self.finished.push(*appid);
                     }
                 }
+                // A check's result holds only until the app is queued,
+                // updated or uninstalled.
+                self.verified
+                    .retain(|appid, _| matches!(installs.get(appid), Some(InstallState::Installed { .. })));
                 self.installs = installs;
                 if self.page == Page::Downloads {
                     self.want_these(self.downloads_art());

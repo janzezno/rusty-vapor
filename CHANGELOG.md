@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file manager.
 - **Verify files** on a game's page checks every installed file against
   Steam's file list and downloads again only the parts that are damaged or
-  missing. It can be paused and resumed like a download.
+  missing. The game stays playable while a check is paused or has failed,
+  and checking again carries on where it stopped.
 
 ### Fixed
 

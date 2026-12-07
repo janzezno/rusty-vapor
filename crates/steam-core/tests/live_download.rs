@@ -94,7 +94,7 @@ async fn anonymous_download_matches_manifest() {
     let plan = install::plan(None, &one_file, &HashSet::new()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let progress = AtomicU64::new(0);
-    install::run(cdn, depot_id, key, dir.path(), plan, &progress, |_| {})
+    install::run(Some(cdn), depot_id, key, dir.path(), plan, &progress, |_| {})
         .await
         .unwrap();
 

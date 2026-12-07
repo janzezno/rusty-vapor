@@ -45,6 +45,10 @@ pub struct Plan {
     pub symlinks: Vec<(PathBuf, String)>,
     /// Files of the old version that the new one no longer has.
     pub delete: Vec<PathBuf>,
+    /// Remove an entry of the wrong kind in the way, instead of failing: a
+    /// file or link where a directory goes, or an empty directory where a
+    /// file or link goes. Set for a repair, where such damage is expected.
+    pub replace: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -198,9 +202,17 @@ pub(crate) fn check_link(link: &Path, target: &str) -> Result<()> {
 /// Carries out `plan` for one depot into `root`.
 ///
 /// `progress` grows by each chunk's size as it is written. `file_done` is
-/// called with the manifest index of every file once it is in place.
+/// called with the manifest index of every file once it is in place. `cdn`
+/// may be `None` for a plan with nothing to download
+/// ([`Plan::download_bytes`] is 0).
+///
+/// # Errors
+///
+/// [`Error::UnsafePath`] for a link leading out of `root`, I/O errors, a
+/// path through a linked directory, download errors, and
+/// [`Error::NoServers`] if a chunk has to be downloaded without `cdn`.
 pub async fn run(
-    cdn: Arc<CdnClient>,
+    cdn: Option<Arc<CdnClient>>,
     depot_id: u32,
     key: DepotKey,
     root: &Path,
@@ -217,9 +229,18 @@ pub async fn run(
         root.canonicalize()
     })
     .await?;
+    let replace = plan.replace;
     {
         let (root, dirs) = (root.clone(), plan.dirs.clone());
-        blocking(move || dirs.iter().try_for_each(|d| safe_dir(&root, d))).await?;
+        blocking(move || {
+            dirs.iter().try_for_each(|d| {
+                if replace {
+                    clear_wrong_kind(&root, d, true)?;
+                }
+                safe_dir(&root, d)
+            })
+        })
+        .await?;
     }
 
     let files: Arc<Vec<FilePlan>> = Arc::new(plan.files);
@@ -238,6 +259,9 @@ pub async fn run(
             let target = safe_file(&root, &path, true, true)?;
             let part = part_path(&target);
             open_part(&part, 0)?;
+            if replace {
+                clear_wrong_kind(&root, &path, false)?;
+            }
             finish_file(&target, &part, executable)
         })
         .await?;
@@ -257,7 +281,8 @@ pub async fn run(
             let (cdn, root, files) = (cdn.clone(), root.clone(), files.clone());
             let resume = resumable[i];
             AbortOnDrop(tokio::spawn(async move {
-                let (data, downloaded) = fetch_part(&cdn, depot_id, &key, &root, &files[i].path, resume, part).await?;
+                let (data, downloaded) =
+                    fetch_part(cdn.as_deref(), depot_id, &key, &root, &files[i].path, resume, part).await?;
                 Ok::<_, Error>((i, part.chunk().offset, data, downloaded))
             }))
         })
@@ -298,6 +323,9 @@ pub async fn run(
             let (root, path) = (root.clone(), file.path.clone());
             blocking(move || {
                 let target = safe_file(&root, &path, false, true)?;
+                if replace {
+                    clear_wrong_kind(&root, &path, false)?;
+                }
                 finish_file(&target, &part, executable)
             })
             .await?;
@@ -310,6 +338,9 @@ pub async fn run(
     let (symlinks, delete) = (plan.symlinks, plan.delete);
     blocking(move || {
         for (link, target) in &symlinks {
+            if replace {
+                clear_wrong_kind(&root, link, false)?;
+            }
             make_symlink(&safe_file(&root, link, true, true)?, target)?;
         }
         for path in &delete {
@@ -328,7 +359,7 @@ pub async fn run(
 /// the `.rvpart` (if `resume`), the old file (for a copy), the CDN. Local
 /// data is used only if its checksum matches.
 async fn fetch_part(
-    cdn: &CdnClient,
+    cdn: Option<&CdnClient>,
     depot_id: u32,
     key: &DepotKey,
     root: &Path,
@@ -361,12 +392,37 @@ async fn fetch_part(
             return Ok((data, false));
         }
     }
-    let raw = cdn.chunk(depot_id, &chunk).await?;
+    let raw = cdn.ok_or(Error::NoServers)?.chunk(depot_id, &chunk).await?;
     let key = *key;
     let data = tokio::task::spawn_blocking(move || chunk::decode(&raw, &key, &chunk))
         .await
         .map_err(|e| Error::Io(io::Error::other(e)))??;
     Ok((data, true))
+}
+
+/// Removes what is at `relative` if it is the wrong kind: anything but a
+/// directory when `want_dir`, an empty directory otherwise. Never follows a
+/// link. A directory with something in it stays, and what comes next fails.
+///
+/// A link where a directory goes is refused, not removed, even a dangling
+/// one: it is how a player moves part of a game to another drive, and that
+/// drive may just not be mounted.
+fn clear_wrong_kind(root: &Path, relative: &Path, want_dir: bool) -> io::Result<()> {
+    let path = safe_file(root, relative, true, true)?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() == want_dir => Ok(()),
+        Ok(meta) if want_dir && meta.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is a link to a folder, and rusty-vapor won't replace it",
+                relative.display()
+            ),
+        )),
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir(&path),
+        Ok(_) => std::fs::remove_file(&path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 fn part_path(target: &Path) -> PathBuf {
@@ -546,14 +602,14 @@ mod tests {
         }
     }
 
-    fn unused_cdn() -> Arc<CdnClient> {
-        Arc::new(CdnClient::new(
+    fn unused_cdn() -> Option<Arc<CdnClient>> {
+        Some(Arc::new(CdnClient::new(
             crate::cdn::HttpClient::new(),
             vec![crate::CdnServer {
                 base_url: "http://127.0.0.1:9".into(),
                 load: 0.0,
             }],
-        ))
+        )))
     }
 
     #[test]
@@ -745,7 +801,7 @@ mod tests {
             }],
         ));
         let progress = AtomicU64::new(0);
-        run(cdn, 1, [0; 32], root, p, &progress, |_| {}).await.unwrap();
+        run(Some(cdn), 1, [0; 32], root, p, &progress, |_| {}).await.unwrap();
         assert_eq!(std::fs::read(root.join("f")).unwrap(), [a, b].concat());
         assert_eq!(progress.load(Ordering::Relaxed), 16);
     }
@@ -787,7 +843,7 @@ mod tests {
         ));
         let progress = AtomicU64::new(0);
         let mut done = Vec::new();
-        run(cdn, 1, [0; 32], root, p, &progress, |i| done.push(i))
+        run(Some(cdn), 1, [0; 32], root, p, &progress, |i| done.push(i))
             .await
             .unwrap();
 

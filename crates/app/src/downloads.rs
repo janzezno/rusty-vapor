@@ -3,7 +3,7 @@
 use iced::widget::{column, container, image, progress_bar, row, scrollable, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill};
 use steam_core::art::ArtKind;
-use steam_core::installer::InstallState;
+use steam_core::installer::{InstallState, VerifyResult};
 
 use crate::library::{human_size, note, small};
 use crate::ui::{caps, icon, icon_button, icon_label, page_title, placeholder, seeded_color};
@@ -33,6 +33,18 @@ impl App {
         found
     }
 
+    /// Installed apps whose file check ended as `keep` says, sorted by name.
+    fn checks_where(&self, keep: impl Fn(&VerifyResult) -> bool) -> Vec<(u32, &VerifyResult)> {
+        let mut found: Vec<_> = self
+            .verified
+            .iter()
+            .filter(|(_, result)| keep(result))
+            .map(|(&appid, result)| (appid, result))
+            .collect();
+        found.sort_by_key(|&(appid, _)| (self.app_name(appid).to_lowercase(), appid));
+        found
+    }
+
     /// The pictures this page draws, for `WantArt`.
     pub(crate) fn downloads_art(&self) -> Vec<(u32, ArtKind)> {
         let mut wanted = Vec::new();
@@ -47,6 +59,7 @@ impl App {
             }
         }
         wanted.extend(self.finished.iter().map(|&appid| (appid, ArtKind::Icon)));
+        wanted.extend(self.verified.keys().map(|&appid| (appid, ArtKind::Icon)));
         wanted
     }
 
@@ -60,8 +73,15 @@ impl App {
         let queued = self.installs_where(|s| matches!(s, InstallState::Queued));
         let paused = self.installs_where(|s| matches!(s, InstallState::Paused(_)));
         let failed = self.installs_where(|s| matches!(s, InstallState::Failed(_)));
+        let paused_checks = self.checks_where(|r| matches!(r, VerifyResult::Paused));
+        let failed_checks = self.checks_where(|r| matches!(r, VerifyResult::Failed(_)));
 
-        let nothing = active.is_empty() && queued.is_empty() && paused.is_empty() && failed.is_empty();
+        let nothing = active.is_empty()
+            && queued.is_empty()
+            && paused.is_empty()
+            && failed.is_empty()
+            && paused_checks.is_empty()
+            && failed_checks.is_empty();
         let mut page = column![page_title(
             "Downloads",
             (!nothing).then(|| match (active.len(), queued.len()) {
@@ -97,13 +117,22 @@ impl App {
             "A graph of the download speed over time.",
         ));
 
-        for (title, items) in [("Queued", queued), ("Paused", paused), ("Failed", failed)] {
-            if !items.is_empty() {
-                page = page.push(self.section(
-                    title,
-                    items.len(),
-                    items.into_iter().map(|(id, s)| self.queue_row(id, s)),
-                ));
+        for (title, items, checks) in [
+            ("Queued", queued, Vec::new()),
+            ("Paused", paused, paused_checks),
+            ("Failed", failed, failed_checks),
+        ] {
+            if !items.is_empty() || !checks.is_empty() {
+                page = page.push(
+                    self.section(
+                        title,
+                        items.len() + checks.len(),
+                        items
+                            .into_iter()
+                            .map(|(id, s)| self.queue_row(id, s))
+                            .chain(checks.into_iter().map(|(id, r)| self.check_row(id, r))),
+                    ),
+                );
             }
         }
         if !self.finished.is_empty() {
@@ -267,11 +296,31 @@ impl App {
         self.game_row(appid, status, actions)
     }
 
+    /// A file check that was paused or failed. The game is installed, so
+    /// carrying on is another check.
+    fn check_row<'a>(&'a self, appid: u32, result: &'a VerifyResult) -> Element<'a, Message> {
+        let (status, action): (Element<'a, Message>, _) = match result {
+            VerifyResult::Failed(reason) => (
+                text(format!("File check: {reason}"))
+                    .size(12)
+                    .style(theme::colored(theme::DANGER))
+                    .into(),
+                icon_label(icons::REFRESH, "Retry", 13),
+            ),
+            _ => (note("File check paused").into(), icon_label(icons::PLAY, "Resume", 13)),
+        };
+        let action = small(action, Message::Verify(appid)).style(theme::primary).into();
+        self.game_row(appid, status, action)
+    }
+
     fn finished_row<'a>(&'a self, appid: u32) -> Element<'a, Message> {
         let status = match self.verified.get(&appid) {
-            None => "Installed".to_owned(),
-            Some(0) => "Files checked: all intact".to_owned(),
-            Some(&n) => format!("Files checked: {} repaired", crate::library::damaged_files(n)),
+            Some(VerifyResult::Done { repaired: 0 }) => "Files checked: all intact".to_owned(),
+            Some(&VerifyResult::Done { repaired }) => {
+                format!("Files checked: {} repaired", crate::library::damaged_files(repaired))
+            }
+            // Paused and failed checks show in their own sections.
+            _ => "Installed".to_owned(),
         };
         self.game_row(
             appid,

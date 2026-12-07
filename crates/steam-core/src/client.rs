@@ -30,7 +30,7 @@ use crate::art::{self, ArtIndex, ArtKind, ArtRequest, ArtSender};
 use crate::cache::{self, LibraryCache};
 use crate::friends::{FriendsView, Status};
 use crate::games::{Account, GameState, Games, LaunchInfo};
-use crate::installer::{InstallState, Installer, Session};
+use crate::installer::{InstallState, Installer, Session, VerifyResult};
 use crate::launch::LaunchOption;
 use crate::library::{self, OwnedApp};
 use crate::social::Social;
@@ -126,11 +126,14 @@ pub enum Update {
     Library(Arc<Vec<OwnedApp>>),
     /// Apps that are installed, queued or installing. Apps not listed are not installed.
     Installs(Arc<HashMap<u32, InstallState>>),
-    /// A check of an app's files finished: how many files, directories and
-    /// links it had to make again (0 when all were intact).
+    /// A check of an app's files ([`Command::Verify`]) ended, comes after
+    /// the [`Update::Installs`] that shows the app installed again. At
+    /// start, also sent as paused for each check an earlier run stopped.
     Verified {
+        /// The app whose files were checked.
         appid: u32,
-        repaired: usize,
+        /// How it ended.
+        result: VerifyResult,
     },
     /// Games that are running, stopping or failed to start. Games not listed aren't running.
     Games(Arc<HashMap<u32, GameState>>),
@@ -729,12 +732,9 @@ impl Client {
                     }
                 },
                 (appid, result) = self.installer.finished() => {
-                    let repaired = self.installer.on_finished(appid, result);
+                    self.installer.on_finished(appid, result);
                     self.installer.start_next(&session(&online, &self.http));
                     self.tell_installs();
-                    if let Some(repaired) = repaired {
-                        self.tell(Update::Verified { appid, repaired });
-                    }
                     let installed = self.installer.ready_dirs().into_iter().filter(|(id, _)| *id == appid).collect();
                     self.games.check_steamworks(installed).await;
                     self.tell(Update::LaunchInfo(self.games.info()));
@@ -763,8 +763,12 @@ const ACHIEVEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const FRIENDS_INTERVAL: Duration = Duration::from_millis(250);
 
 impl Client {
-    fn tell_installs(&self) {
+    /// Sends the install states, then how any file checks ended with them.
+    fn tell_installs(&mut self) {
         self.tell(Update::Installs(self.installer.states()));
+        for (appid, result) in self.installer.take_verify_results() {
+            self.tell(Update::Verified { appid, result });
+        }
         let installed = Arc::new(self.installer.ready_apps());
         self.update_games(|a| a.installed = installed);
     }

@@ -8,7 +8,7 @@ use iced::{Center, ContentFit, Element, Fill};
 use steam_core::art::ArtKind;
 use steam_core::depots::Platform;
 use steam_core::games::GameState;
-use steam_core::installer::InstallState;
+use steam_core::installer::{InstallState, VerifyResult};
 use steam_core::installs::LibraryFolder;
 use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
@@ -270,12 +270,30 @@ impl App {
             }
         }
         items = items.push(buttons.align_y(Center).wrap().vertical_spacing(8));
-        if let (Some(&repaired), true) = (self.verified.get(&id), installed) {
-            items = items.push(note(match repaired {
-                0 => "Checked: all files are intact.".to_owned(),
-                1 => "Checked: 1 damaged or missing file was repaired.".to_owned(),
-                n => format!("Checked: {n} damaged or missing files were repaired."),
-            }));
+        match self.verified.get(&id) {
+            Some(VerifyResult::Done { repaired: 0 }) => items = items.push(note("Checked: all files are intact.")),
+            Some(VerifyResult::Done { repaired: 1 }) => {
+                items = items.push(note("Checked: 1 damaged or missing file was repaired."));
+            }
+            Some(VerifyResult::Done { repaired }) => {
+                items = items.push(note(format!(
+                    "Checked: {repaired} damaged or missing files were repaired."
+                )));
+            }
+            Some(VerifyResult::Failed(error)) => {
+                items = items.push(
+                    text(format!(
+                        "The file check stopped: {error}. Verify files again to carry on."
+                    ))
+                    .size(12)
+                    .style(theme::colored(theme::DANGER))
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                );
+            }
+            Some(VerifyResult::Paused) => {
+                items = items.push(note("The file check is paused. Verify files again to carry on."));
+            }
+            None => {}
         }
         if let Some((_, error)) = self.browse_error.as_ref().filter(|(appid, _)| *appid == id) {
             items = items.push(
