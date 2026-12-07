@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Each release has a build for Linux on x86-64 to download, with the app and
-  its `libsteamclient.so` together in one archive.
+  its `libsteamclient.so` together in one archive. The archive includes
+  `THIRD-PARTY-LICENSES.txt` with the licence of every crate built into them.
 
 ## [0.1.0] - 2026-12-07
 

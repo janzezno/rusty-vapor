@@ -12,6 +12,7 @@ ignore = []
 
 [licenses]
 # Permissive licenses only, so the project stays MIT OR Apache-2.0 compatible.
+# Keep in step with `accepted` in about.toml.
 allow = [
     "0BSD",
     "Apache-2.0",

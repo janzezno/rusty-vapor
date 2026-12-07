@@ -32,6 +32,9 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
+      # Pinned, and built from crates.io with its own lockfile. 0.9 puts the
+      # binary behind the `cli` feature.
+      - run: cargo install --locked cargo-about@0.9.3 --features cli
       # No rust-cache: a release is built from a clean slate, not from a cache
       # any branch could have written.
       - run: cargo build --release --locked -p app -p steamclient
@@ -44,6 +47,10 @@ jobs:
           set -euo pipefail
           name="rusty-vapor-$TAG-x86_64-linux"
           mkdir -p "$name/licenses"
+          # MIT and Apache-2.0 ask for their notices to go with binary copies
+          # too. --fail stops the release if any crate's licence is unclear.
+          cargo about generate --workspace --locked --fail about.hbs \
+            -o "$name/THIRD-PARTY-LICENSES.txt"
           # The app looks for the shim next to its own binary.
           cp target/release/rusty-vapor target/release/libsteamclient.so "$name/"
           cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name/"

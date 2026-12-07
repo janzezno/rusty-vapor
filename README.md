@@ -102,7 +102,8 @@ Each [release](https://github.com/janzezno/rusty-vapor/releases) has a build
 for Linux on x86-64 (glibc 2.35 or newer), `rusty-vapor-<version>-x86_64-linux.tar.gz`,
 with a `.sha256` checksum beside it. Unpack it and run `./rusty-vapor`. Keep
 `libsteamclient.so` in the same folder: games are given it from there. For
-Windows and macOS, build from source.
+Windows and macOS, build from source. The licences of the third-party crates
+built into it are in `THIRD-PARTY-LICENSES.txt`.
 
 ## Building and running
 

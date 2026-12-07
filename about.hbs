@@ -1,0 +1,23 @@
+Third-party licences
+====================
+
+rusty-vapor and libsteamclient.so include code from the crates listed below.
+Each licence is given once, followed by its text and the crates it covers.
+
+{{#each overview}}
+- {{{name}}}: {{count}} crate(s)
+{{/each}}
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}
