@@ -13,40 +13,73 @@ const fn hex(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// The window and the nav rail.
-pub const BG: Color = hex(0x0f0d17);
-/// The top of a page; it fades into `SURFACE_LOW`.
-pub const SURFACE: Color = hex(0x1b1726);
-pub const SURFACE_LOW: Color = hex(0x15121e);
-/// Cards, inputs and anything that sits on a page.
-pub const RAISED: Color = hex(0x262137);
-pub const RAISED_HOVER: Color = hex(0x312a47);
-pub const BORDER: Color = hex(0x352f4d);
-pub const TEXT: Color = hex(0xeceaf3);
-pub const MUTED: Color = hex(0x9c97b3);
-/// Hints and disabled text; still 4.5:1 on every surface but `RAISED`.
-pub const FAINT: Color = hex(0x86819f);
-pub const ACCENT: Color = hex(0x8b5cf6);
-pub const ACCENT_HOVER: Color = hex(0xa78bfa);
-pub const ACCENT_PRESSED: Color = hex(0x6d28d9);
-/// The fill of a primary button: dark enough for white text at 5.7:1
-/// (`ACCENT` only manages 4.2:1).
-const ACCENT_FILL: Color = hex(0x7c3aed);
-const PLAY_FROM: Color = hex(0x7c3aed);
-const PLAY_TO: Color = hex(0x9333ea);
+// The palette is Catppuccin Mocha with Mauve as the accent:
+// https://catppuccin.com/palette. Colours that aren't in it are named by
+// how they are mixed from it.
+
+/// The window and the nav rail (Crust).
+pub const BG: Color = hex(0x11111b);
+/// The top of a page (Base); it fades into `SURFACE_LOW`.
+pub const SURFACE: Color = hex(0x1e1e2e);
+/// Mantle.
+pub const SURFACE_LOW: Color = hex(0x181825);
+/// Cards, inputs and anything that sits on a page (Surface 0).
+pub const RAISED: Color = hex(0x313244);
+/// Surface 1.
+pub const RAISED_HOVER: Color = hex(0x45475a);
+/// Surface 1.
+pub const BORDER: Color = hex(0x45475a);
+/// Surface 2: a hover a step above `RAISED_HOVER`.
+const RAISED_HIGH: Color = hex(0x585b70);
+pub const TEXT: Color = hex(0xcdd6f4);
+/// Subtext 0.
+pub const MUTED: Color = hex(0xa6adc8);
+/// Hints and disabled text (Overlay 2); still 4.5:1 on every surface but
+/// `RAISED`.
+pub const FAINT: Color = hex(0x9399b2);
+/// Mauve.
+pub const ACCENT: Color = hex(0xcba6f7);
+/// Mauve, a fifth of the way to white.
+pub const ACCENT_HOVER: Color = hex(0xd5b8f9);
+/// Mauve, a fifth of the way to Crust.
+pub const ACCENT_PRESSED: Color = hex(0xa688cb);
+/// Text and icons on a Mauve or Red fill: Crust, at 8:1 or better. The
+/// accents are pastel, so white would not read on them.
+pub const ON_ACCENT: Color = BG;
 // Purple is the call to action: the main buttons, the current page and counts
 // that want attention. What is selected or hovered stays neutral, so the
 // accent keeps its meaning. The colours below each mean one thing, everywhere
 // they appear.
 
 /// Playing: friends in a game, a game that is running, a check that passed.
-pub const IN_GAME: Color = hex(0x86efac);
+pub const IN_GAME: Color = hex(0xa6e3a1);
 /// Online friends and the player's own online status; nothing else.
-pub const ONLINE: Color = hex(0x7dd3fc);
+pub const ONLINE: Color = hex(0x89dceb);
 /// Facts about a build, such as "Windows": worth seeing, not a state.
-pub const PLATFORM: Color = hex(0xd4cfe6);
-pub const WARNING: Color = hex(0xfbbf24);
-pub const DANGER: Color = hex(0xf87171);
+pub const PLATFORM: Color = hex(0xbac2de);
+pub const WARNING: Color = hex(0xf9e2af);
+pub const DANGER: Color = hex(0xf38ba8);
+/// `DANGER` a fifth of the way to white.
+const DANGER_HOVER: Color = hex(0xf5a2b9);
+
+/// Catppuccin Mocha's fourteen accents, Rosewater to Lavender, for colours
+/// picked per game or friend. Too light to put text on as they are.
+pub const SWATCHES: [Color; 14] = [
+    hex(0xf5e0dc),
+    hex(0xf2cdcd),
+    hex(0xf5c2e7),
+    hex(0xcba6f7),
+    hex(0xf38ba8),
+    hex(0xeba0ac),
+    hex(0xfab387),
+    hex(0xf9e2af),
+    hex(0xa6e3a1),
+    hex(0x94e2d5),
+    hex(0x89dceb),
+    hex(0x74c7ec),
+    hex(0x89b4fa),
+    hex(0xb4befe),
+];
 
 pub const RADIUS: f32 = 6.0;
 pub const PANEL_RADIUS: f32 = 10.0;
@@ -98,9 +131,9 @@ static THEME: LazyLock<Theme> = LazyLock::new(|| {
         // Built-in styles (scrollbars, checkboxes, menus) read these.
         extended.background.weak = palette::Pair::new(RAISED, TEXT);
         extended.background.strong = palette::Pair::new(BORDER, TEXT);
-        extended.primary.base = palette::Pair::new(ACCENT, Color::WHITE);
-        extended.primary.strong = palette::Pair::new(ACCENT_HOVER, Color::WHITE);
-        extended.primary.weak = palette::Pair::new(ACCENT_PRESSED, Color::WHITE);
+        extended.primary.base = palette::Pair::new(ACCENT, ON_ACCENT);
+        extended.primary.strong = palette::Pair::new(ACCENT_HOVER, ON_ACCENT);
+        extended.primary.weak = palette::Pair::new(ACCENT_PRESSED, ON_ACCENT);
         extended
     })
 });
@@ -171,12 +204,13 @@ pub fn login_card(theme: &Theme) -> container::Style {
     container::Style { ..card(theme) }
 }
 
-/// Behind the sign-in screens: deep purple fading into the window colour.
+/// Behind the sign-in screens: Mauve over Mantle fading into the window colour.
 pub fn login_backdrop(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
             gradient::Linear::new(PI * 0.75)
-                .add_stop(0.0, hex(0x2a1650))
+                // Mauve at 15% over Mantle.
+                .add_stop(0.0, hex(0x332d44))
                 .add_stop(0.55, SURFACE_LOW)
                 .add_stop(1.0, BG),
         ))),
@@ -210,7 +244,7 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(color.into()),
         border: border::rounded(999).color(BG).width(2),
-        text_color: Some(Color::WHITE),
+        text_color: Some(ON_ACCENT),
         ..container::Style::default()
     }
 }
@@ -218,8 +252,9 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
 /// The danger banner at the top of the window.
 pub fn banner(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(hex(0x4c1d2a).into()),
-        text_color: Some(hex(0xfecdd3)),
+        // Red at 20% over Crust.
+        background: Some(hex(0x3e2937).into()),
+        text_color: Some(DANGER),
         ..container::Style::default()
     }
 }
@@ -233,10 +268,13 @@ pub fn row_hover(hovered: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A chat bubble.
+/// A chat bubble. The player's own are tinted with the accent rather than
+/// filled with it, so muted and danger text inside still read.
 pub fn bubble(from_me: bool) -> impl Fn(&Theme) -> container::Style {
+    // Mauve at 18% over Base.
+    const MINE: Color = hex(0x3d3752);
     move |_| container::Style {
-        background: Some(if from_me { ACCENT_PRESSED } else { RAISED }.into()),
+        background: Some(if from_me { MINE } else { RAISED }.into()),
         border: border::rounded(12),
         text_color: Some(TEXT),
         ..container::Style::default()
@@ -246,7 +284,7 @@ pub fn bubble(from_me: bool) -> impl Fn(&Theme) -> container::Style {
 /// A tooltip.
 pub fn tooltip(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(hex(0x0b0a12).into()),
+        background: Some(BG.into()),
         border: border::rounded(RADIUS).color(BORDER).width(1),
         text_color: Some(TEXT),
         shadow: Shadow {
@@ -271,7 +309,7 @@ pub fn tile(color: Color) -> impl Fn(&Theme) -> container::Style {
             },
         )),
         border: border::rounded(RADIUS),
-        text_color: Some(Color::WHITE),
+        text_color: Some(TEXT),
         ..container::Style::default()
     }
 }
@@ -279,10 +317,7 @@ pub fn tile(color: Color) -> impl Fn(&Theme) -> container::Style {
 /// The foot of a cover: fades from clear to dark so text and buttons read on any art.
 pub fn scrim(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(vertical(
-            Color::from_rgba(0.04, 0.03, 0.08, 0.0),
-            Color::from_rgba(0.04, 0.03, 0.08, 0.94),
-        )),
+        background: Some(vertical(Color { a: 0.0, ..BG }, Color { a: 0.94, ..BG })),
         border: border::Border {
             radius: border::Radius {
                 top_left: 0.0,
@@ -302,7 +337,7 @@ pub fn cover_tint(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(vertical(Color { a: 0.35, ..BG }, Color { a: 0.8, ..BG })),
         border: border::rounded(RADIUS),
-        text_color: Some(Color::WHITE),
+        text_color: Some(TEXT),
         ..container::Style::default()
     }
 }
@@ -419,27 +454,14 @@ fn filled(background: Background, text_color: Color, status: button::Status) -> 
     style
 }
 
-/// The main action: accent purple.
+/// The main action, Play among them: accent purple.
 pub fn primary(_theme: &Theme, status: button::Status) -> button::Style {
     let color = match status {
-        button::Status::Hovered => ACCENT,
+        button::Status::Hovered => ACCENT_HOVER,
         button::Status::Pressed => ACCENT_PRESSED,
-        _ => ACCENT_FILL,
+        _ => ACCENT,
     };
-    filled(color.into(), Color::WHITE, status)
-}
-
-/// Play: the one button that stands out most, with a gradient.
-pub fn play(_theme: &Theme, status: button::Status) -> button::Style {
-    let (from, to) = match status {
-        button::Status::Hovered => (ACCENT, hex(0xa855f7)),
-        button::Status::Pressed => (ACCENT_PRESSED, PLAY_FROM),
-        _ => (PLAY_FROM, PLAY_TO),
-    };
-    let background = Background::Gradient(Gradient::Linear(
-        gradient::Linear::new(PI / 2.0).add_stop(0.0, from).add_stop(1.0, to),
-    ));
-    filled(background, Color::WHITE, status)
+    filled(color.into(), ON_ACCENT, status)
 }
 
 /// A secondary action on a raised background.
@@ -454,7 +476,7 @@ pub fn quiet(_theme: &Theme, status: button::Status) -> button::Style {
 /// [`quiet`] on a card: a step lighter, so it doesn't vanish into the card.
 pub fn quiet_on_card(_theme: &Theme, status: button::Status) -> button::Style {
     let color = match status {
-        button::Status::Hovered | button::Status::Pressed => hex(0x3d355a),
+        button::Status::Hovered | button::Status::Pressed => RAISED_HIGH,
         _ => RAISED_HOVER,
     };
     filled(color.into(), TEXT, status)
@@ -479,10 +501,10 @@ pub fn ghost(_theme: &Theme, status: button::Status) -> button::Style {
 /// Something that can't be undone.
 pub fn danger(_theme: &Theme, status: button::Status) -> button::Style {
     let color = match status {
-        button::Status::Hovered | button::Status::Pressed => hex(0xef4444),
-        _ => hex(0xdc2626),
+        button::Status::Hovered | button::Status::Pressed => DANGER_HOVER,
+        _ => DANGER,
     };
-    filled(color.into(), Color::WHITE, status)
+    filled(color.into(), ON_ACCENT, status)
 }
 
 /// An entry in the nav rail.
@@ -499,12 +521,32 @@ pub fn nav(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         button::Style {
             background,
             text_color: if selected {
-                ACCENT_HOVER
+                ACCENT
             } else if hovered {
                 TEXT
             } else {
                 MUTED
             },
+            border: border::rounded(RADIUS),
+            ..button::Style::default()
+        }
+    }
+}
+
+/// A button that shows or hides a panel, such as "Friends & chat": neutral
+/// while open, like a selected chip, so the accent is left to what it holds.
+pub fn toggle(open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, text_color) = match (open, hovered) {
+            (true, true) => (Some(RAISED_HOVER.into()), TEXT),
+            (true, false) => (Some(RAISED.into()), TEXT),
+            (false, true) => (Some(RAISED.into()), TEXT),
+            (false, false) => (None, MUTED),
+        };
+        button::Style {
+            background,
+            text_color,
             border: border::rounded(RADIUS),
             ..button::Style::default()
         }
@@ -549,7 +591,7 @@ pub fn checkbox(_theme: &Theme, status: check::Status) -> check::Style {
 pub fn input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     let border_color = match status {
         text_input::Status::Focused { .. } => ACCENT,
-        text_input::Status::Hovered => hex(0x4a4366),
+        text_input::Status::Hovered => RAISED_HIGH,
         _ => BORDER,
     };
     text_input::Style {
@@ -565,7 +607,7 @@ pub fn input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
 pub fn select(_theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let border_color = match status {
         pick_list::Status::Opened { .. } => ACCENT,
-        pick_list::Status::Hovered => hex(0x4a4366),
+        pick_list::Status::Hovered => RAISED_HIGH,
         pick_list::Status::Active => BORDER,
     };
     pick_list::Style {

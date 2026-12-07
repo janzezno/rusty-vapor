@@ -159,7 +159,7 @@ pub fn status_bar<'a>(downloads: DownloadSummary<'a>, unread: u32, friends_open:
     }
     let friends = button(friends)
         .padding([6, 10])
-        .style(theme::nav(friends_open))
+        .style(theme::toggle(friends_open))
         .on_press(Message::ToggleFriends);
 
     container(row![summary, space().width(Fill), friends].align_y(Center))

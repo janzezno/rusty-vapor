@@ -591,7 +591,7 @@ fn action<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
                         icon_label(icons::PLAY, "Play", 13),
                         Message::Launch(id, (*option).clone()),
                     )
-                    .style(theme::play)
+                    .style(theme::primary)
                     .width(Fill)
                     .into(),
                     None if *update_available => small(icon_label(icons::REFRESH, "Update", 13), Message::Install(id))

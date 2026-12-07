@@ -9,11 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The app uses the Catppuccin Mocha palette with Mauve as the accent. Buttons
+  filled with the accent have dark text, Play is a plain accent button without
+  a gradient, and letter tiles take the palette's colours. "Friends & chat" is
+  neutral while the list is open, so only its unread count is in the accent.
 - The page and the friends list are rounded panels set off from the window, in
   separate tones. Purple is kept for the main buttons and the current page:
   selected filters and hovered covers are now neutral, and the friends list's
   group headings no longer repeat the status colours.
-- Primary and Play buttons are darker, so their white text meets 4.5:1 contrast.
 - Every cover in the library grid has the game's title under it (up to two
   lines), not only on hover.
 - The "Installed" shelf has smaller covers of one size and a line under it, and

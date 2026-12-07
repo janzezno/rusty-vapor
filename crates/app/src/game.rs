@@ -445,7 +445,8 @@ fn main_action<'a>(
                 match launch::for_platform(&app.launch, platform).first() {
                     Some(option) => {
                         line = line.push(
-                            big(label(icons::PLAY, "Play"), Message::Launch(id, (*option).clone())).style(theme::play),
+                            big(label(icons::PLAY, "Play"), Message::Launch(id, (*option).clone()))
+                                .style(theme::primary),
                         );
                     }
                     None => line = line.push(note("Can't start")),

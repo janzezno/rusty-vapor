@@ -178,7 +178,7 @@ fn logo<'a>() -> Element<'a, Message> {
             .style(|_| container::Style {
                 background: Some(theme::ACCENT.into()),
                 border: iced::border::rounded(13),
-                text_color: Some(Color::WHITE),
+                text_color: Some(theme::ON_ACCENT),
                 ..container::Style::default()
             }),
         text("rusty-vapor").size(28).font(theme::BOLD),

@@ -175,7 +175,7 @@ pub fn avatar<'a>(path: Option<&Path>, name: &str, size: f32, dot: Option<Color>
                 .style(move |_| container::Style {
                     background: Some(color.into()),
                     border: iced::border::rounded(size / 2.0),
-                    text_color: Some(Color::WHITE),
+                    text_color: Some(theme::TEXT),
                     ..container::Style::default()
                 })
                 .into()
@@ -194,13 +194,17 @@ pub fn avatar<'a>(path: Option<&Path>, name: &str, size: f32, dot: Option<Color>
     .into()
 }
 
-/// A colour picked from `seed`, in the purple–blue–pink range of the theme,
-/// for letter tiles and art placeholders.
+/// A colour picked from `seed`, one of the theme's swatches toned down
+/// towards the page, for letter tiles and art placeholders. `theme::TEXT`
+/// reads on every one at 4.5:1 or better.
 pub fn seeded_color(seed: u64) -> Color {
-    // Spread the seed so neighbouring ids get different hues.
+    // Spread the seed so neighbouring ids get different swatches.
     let mixed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
-    let hue = 220.0 + (mixed % 120) as f32; // blue → purple → pink
-    hsl(hue, 0.45, 0.38)
+    let swatch = theme::SWATCHES[(mixed % theme::SWATCHES.len() as u64) as usize];
+    // 30% of the swatch: more and the lightest (Rosewater) drops text below 4.5:1.
+    let mix = |page: f32, swatch: f32| page + (swatch - page) * 0.3;
+    let page = theme::SURFACE;
+    Color::from_rgb(mix(page.r, swatch.r), mix(page.g, swatch.g), mix(page.b, swatch.b))
 }
 
 /// How long ago `then` was, for "Last played": "Just now", "3 hours ago",
@@ -219,33 +223,9 @@ pub fn ago(now: u64, then: u64) -> String {
     format!("{count} {unit}{s} ago")
 }
 
-fn hsl(hue: f32, saturation: f32, lightness: f32) -> Color {
-    let c = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
-    let h = (hue % 360.0) / 60.0;
-    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
-    let (r, g, b) = match h as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let m = lightness - c / 2.0;
-    Color::from_rgb(r + m, g + m, b + m)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hsl_matches_known_colours() {
-        let red = hsl(0.0, 1.0, 0.5);
-        assert!((red.r - 1.0).abs() < 1e-5 && red.g.abs() < 1e-5 && red.b.abs() < 1e-5);
-        let blue = hsl(240.0, 1.0, 0.5);
-        assert!(blue.r.abs() < 1e-5 && blue.g.abs() < 1e-5 && (blue.b - 1.0).abs() < 1e-5);
-    }
 
     #[test]
     fn initials_skip_punctuation() {
@@ -271,5 +251,26 @@ mod tests {
     #[test]
     fn seeded_colours_differ_for_neighbours() {
         assert_ne!(seeded_color(10), seeded_color(11));
+    }
+
+    /// WCAG relative luminance.
+    fn luminance(color: Color) -> f32 {
+        let channel = |c: f32| {
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    }
+
+    #[test]
+    fn text_reads_on_every_seeded_colour() {
+        let text = luminance(theme::TEXT);
+        for seed in 0..1000 {
+            let ratio = (text + 0.05) / (luminance(seeded_color(seed)) + 0.05);
+            assert!(ratio >= 4.5, "seed {seed}: {ratio:.2}:1");
+        }
     }
 }

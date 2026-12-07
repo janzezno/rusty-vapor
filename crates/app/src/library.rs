@@ -6,7 +6,7 @@ use iced::widget::{
     Id, button, center, checkbox, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable,
     space, stack, text, text_input,
 };
-use iced::{Center, Color, Element, Fill};
+use iced::{Center, Element, Fill};
 use steam_core::art::{ArtIndex, ArtKind};
 use steam_core::depots::Platform;
 use steam_core::games::{GameState, LaunchInfo};
@@ -496,7 +496,7 @@ fn letter_tile(app: &OwnedApp) -> Element<'_, Message> {
         .style(move |_| container::Style {
             background: Some(color.into()),
             border: iced::border::rounded(theme::RADIUS),
-            text_color: Some(Color::WHITE),
+            text_color: Some(theme::TEXT),
             ..container::Style::default()
         })
         .into()
@@ -661,7 +661,7 @@ fn game_controls<'a>(
                     icon_label(icons::PLAY, "Play", 13),
                     Message::Launch(id, (*first).clone()),
                 )
-                .style(theme::play),
+                .style(theme::primary),
             );
             if !rest.is_empty() {
                 let others: Vec<Choice> = rest.iter().map(|o| Choice((*o).clone())).collect();
