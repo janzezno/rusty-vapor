@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its `libsteamclient.so` together in one archive. The archive includes
   `THIRD-PARTY-LICENSES.txt` with the licence of every crate built into them.
 
+### Fixed
+
+- A game that connected to `libsteamclient.so` just as its stats arrived
+  could get `UserStatsReceived_t` twice.
+
 ## [0.1.0] - 2026-12-07
 
 The first release.

@@ -52,12 +52,9 @@ extern "C" fn release_steam_pipe(_: *mut c_void, pipe: i32) -> bool {
 }
 
 extern "C" fn connect_to_global_user(_: *mut c_void, pipe: i32) -> i32 {
-    let user = callbacks::connect_user(pipe);
-    if user != 0 && session::get().logged_on() {
-        callbacks::post_to(pipe, callbacks::STEAM_SERVERS_CONNECTED, &[0]);
-        stats::on_user_connected(pipe);
-    }
-    user
+    // Outside the stats lock: the first `session::get` asks for the stats.
+    let session = session::get();
+    stats::connect_user(session, pipe)
 }
 
 /// `GetISteamX(HSteamUser, HSteamPipe, const char *version)`.

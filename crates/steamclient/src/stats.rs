@@ -107,33 +107,11 @@ impl State {
             }
         }
     }
-}
 
-pub fn loaded() -> bool {
-    with(|s| s.loaded)
-}
-
-/// Asks rusty-vapor for the stats, unless a request is already out.
-/// `false` if it can't be asked.
-pub fn request() -> bool {
-    if with(|s| std::mem::replace(&mut s.requested, true)) {
-        return true;
-    }
-    let sent = session::get().send(from_game::Msg::RequestStats(RequestStats {}));
-    if !sent {
-        with(|s| s.requested = false);
-    }
-    sent
-}
-
-/// rusty-vapor's answer to [`request`].
-pub fn received(session: &Session, got: Stats) {
-    let ok = got.eresult == RESULT_OK;
-    with(|s| {
-        s.requested = false;
-        if !ok {
-            return;
-        }
+    /// Takes stats from Steam: all of them the first time, then the ones
+    /// the game hasn't changed since its last store.
+    fn load(&mut self, got: Stats) {
+        let s = self;
         if !s.loaded {
             s.loaded = true;
             s.stats = got
@@ -174,11 +152,42 @@ pub fn received(session: &Session, got: Stats) {
                 s.achievements[i].unlock_time = a.unlock_time;
             }
         }
-    });
-    if !ok {
-        log!("no stats from Steam (EResult {})", got.eresult);
     }
-    callbacks::post(USER_STATS_RECEIVED, &user_stats_received(session, got.eresult));
+}
+
+pub fn loaded() -> bool {
+    with(|s| s.loaded)
+}
+
+/// Asks rusty-vapor for the stats, unless a request is already out.
+/// `false` if it can't be asked.
+pub fn request() -> bool {
+    if with(|s| std::mem::replace(&mut s.requested, true)) {
+        return true;
+    }
+    let sent = session::get().send(from_game::Msg::RequestStats(RequestStats {}));
+    if !sent {
+        with(|s| s.requested = false);
+    }
+    sent
+}
+
+/// rusty-vapor's answer to [`request`].
+pub fn received(session: &Session, got: Stats) {
+    let eresult = got.eresult;
+    let ok = eresult == RESULT_OK;
+    if !ok {
+        log!("no stats from Steam (EResult {eresult})");
+    }
+    let mut state = state();
+    let s = state.get_or_insert_with(State::default);
+    s.requested = false;
+    if ok {
+        s.load(got);
+    }
+    // Posted under the lock, so that `connect_user` sees either both the
+    // stats and this callback on the pipe, or neither.
+    callbacks::post(USER_STATS_RECEIVED, &user_stats_received(session, eresult));
 }
 
 /// rusty-vapor's answer to a store.
@@ -207,12 +216,24 @@ pub fn stored(session: &Session, stored: StatsStored) {
     }
 }
 
-/// Tells a game that connects its user late that the stats are there.
-pub fn on_user_connected(pipe: i32) {
-    if loaded() {
-        let session = session::get();
-        callbacks::post_to(pipe, USER_STATS_RECEIVED, &user_stats_received(session, RESULT_OK));
+/// Attaches the user to `pipe`, as [`callbacks::connect_user`] does, and if
+/// signed in queues `SteamServersConnected_t` on it, then
+/// `UserStatsReceived_t` if the stats are already there.
+///
+/// The stats lock is held throughout, as [`received`] holds it while it
+/// posts. Stats that arrive meanwhile are announced on the pipe exactly
+/// once, by `received` if the user was attached first and here otherwise.
+pub fn connect_user(session: &Session, pipe: i32) -> i32 {
+    let mut state = state();
+    let loaded = state.get_or_insert_with(State::default).loaded;
+    let user = callbacks::connect_user(pipe);
+    if user != 0 && session.logged_on() {
+        callbacks::post_to(pipe, callbacks::STEAM_SERVERS_CONNECTED, &[0]);
+        if loaded {
+            callbacks::post_to(pipe, USER_STATS_RECEIVED, &user_stats_received(session, RESULT_OK));
+        }
     }
+    user
 }
 
 fn game_id(session: &Session) -> [u8; 8] {
