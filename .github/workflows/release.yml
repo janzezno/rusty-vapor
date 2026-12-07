@@ -1,0 +1,60 @@
+# Builds the Linux x86-64 app and attaches it to a GitHub release. It runs when
+# a release is published, or by hand for a release that already exists.
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing release to build and attach to, such as v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux x86-64
+    # The oldest runner image, so the binaries need no newer glibc than its
+    # 2.35. The shim is loaded into games and uses the host's glibc.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      # No rust-cache: a release is built from a clean slate, not from a cache
+      # any branch could have written.
+      - run: cargo build --release --locked -p app -p steamclient
+        env:
+          # A quarter of the app's size is symbols. The shim's exports are in
+          # the dynamic symbol table, which stripping keeps.
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="rusty-vapor-$TAG-x86_64-linux"
+          mkdir -p "$name/licenses"
+          # The app looks for the shim next to its own binary.
+          cp target/release/rusty-vapor target/release/libsteamclient.so "$name/"
+          cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name/"
+          cp crates/app/assets/fonts/*-LICENSE.txt "$name/licenses/"
+          for f in "$name/rusty-vapor" "$name/libsteamclient.so"; do
+            echo "$f needs $(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)"
+          done
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber

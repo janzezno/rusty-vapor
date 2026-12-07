@@ -96,6 +96,14 @@ the official client's folders.
 | `steamclient` | The stand-in `libsteamclient.so`: Steamworks interfaces answered from rusty-vapor |
 | `app` | The iced desktop app (binary `rusty-vapor`) |
 
+## Downloading
+
+Each [release](https://github.com/janzezno/rusty-vapor/releases) has a build
+for Linux on x86-64 (glibc 2.35 or newer), `rusty-vapor-<version>-x86_64-linux.tar.gz`,
+with a `.sha256` checksum beside it. Unpack it and run `./rusty-vapor`. Keep
+`libsteamclient.so` in the same folder: games are given it from there. For
+Windows and macOS, build from source.
+
 ## Building and running
 
 Needs Rust 1.90 or newer. No system `protoc` or other native libraries are required.
