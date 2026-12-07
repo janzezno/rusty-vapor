@@ -432,8 +432,9 @@ impl Installer {
         // playable even when it fails: its progress stays on disk for the
         // next check, which `resting_state` doesn't count as unfinished.
         let had_update = self.verifying.remove(&appid);
-        match result {
-            Ok(Finished { app, repaired }) => {
+        let checked_build = had_update.zip(self.installed.get(&appid).map(|app| app.windows_build));
+        match (result, checked_build) {
+            (Ok(Finished { app, repaired }), _) => {
                 tracing::info!(appid, "install finished");
                 self.states.insert(
                     appid,
@@ -447,22 +448,22 @@ impl Installer {
                     self.verify_results.push((appid, VerifyResult::Done { repaired }));
                 }
             }
-            Err(err) if let (Some(update_available), Some(app)) = (had_update, self.installed.get(&appid)) => {
+            (Err(err), Some((update_available, windows_build))) => {
                 tracing::warn!(appid, err = %err.message, "file check failed");
                 self.states.insert(
                     appid,
                     InstallState::Installed {
                         update_available,
-                        windows_build: app.windows_build,
+                        windows_build,
                     },
                 );
                 self.verify_results.push((appid, VerifyResult::Failed(err.message)));
             }
-            Err(err) if err.transient => {
+            (Err(err), None) if err.transient => {
                 tracing::warn!(appid, err = %err.message, "install interrupted");
                 self.states.insert(appid, InstallState::Paused(err.message));
             }
-            Err(err) => {
+            (Err(err), None) => {
                 tracing::warn!(appid, err = %err.message, "install failed");
                 self.states.insert(appid, InstallState::Failed(err.message));
             }
