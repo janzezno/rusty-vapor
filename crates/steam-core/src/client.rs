@@ -73,13 +73,17 @@ pub enum Command {
     /// Set a game's launch options, as typed: `NAME=value`, a wrapper, the
     /// word `%command%` and arguments. A blank line removes them. Kept for next time.
     SetLaunchLine {
+        /// The game.
         appid: u32,
+        /// The options as typed.
         line: LaunchLine,
     },
     /// Choose which of a game's launch options the UI starts it with
     /// (`None`: the first). Kept for next time; see [`LaunchInfo::start_options`].
     SetStartOption {
+        /// The game.
         appid: u32,
+        /// One of the game's listed options, or `None` for the first.
         option: Option<LaunchOption>,
     },
     /// Change how the player shows to friends. Kept for next time.

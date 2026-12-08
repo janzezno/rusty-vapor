@@ -3,8 +3,8 @@
 //! The line follows Steam's `%command%` convention: what comes before the
 //! word `%command%` wraps the game's command, what comes after is added to
 //! its arguments, and leading `NAME=value` words are environment variables.
-//! It is split into words like a POSIX shell would (quotes and backslashes)
-//! but never run through one.
+//! It is split into words like a POSIX shell would (quotes, backslashes, and
+//! `$NAME`, `${NAME}` and a leading `~` expanded) but never run through one.
 //!
 //! The line can hold secrets such as tokens in variables, so [`LaunchLine`]
 //! and [`Custom`] print only their sizes.
@@ -50,6 +50,10 @@ pub enum ParseError {
     /// A quote is opened and never closed; `at` is the character position of the opening quote.
     #[error("unclosed quote at character {at}")]
     UnclosedQuote { at: usize },
+    /// A `$(...)`, backtick or `${...}` form beyond `${NAME}`; `at` is the
+    /// character position of the `$` or backtick.
+    #[error("unsupported substitution at character {at}; only $NAME and ${{NAME}} are expanded")]
+    Unsupported { at: usize },
     /// The line ends in a backslash with nothing after it.
     #[error("the line ends with a backslash")]
     TrailingBackslash,
@@ -94,13 +98,20 @@ impl fmt::Debug for Custom {
     }
 }
 
-/// Reads `line`.
+/// Reads `line`, expanding `$NAME`, `${NAME}` and a leading `~` from this
+/// program's environment as a shell would (an unset variable is empty).
 ///
 /// # Errors
 ///
-/// A quote left open, a trailing backslash, or `%command%` twice.
+/// A quote left open, a trailing backslash, `%command%` twice, or command
+/// substitution (`$(...)`, backticks) and other `${...}` forms.
 pub fn parse(line: &LaunchLine) -> Result<Custom, ParseError> {
-    let words = split(line.as_str())?;
+    parse_with(line, &|name| std::env::var(name).ok())
+}
+
+/// [`parse`] with `lookup` standing in for the environment.
+fn parse_with(line: &LaunchLine, lookup: Lookup<'_>) -> Result<Custom, ParseError> {
+    let words = split(line.as_str(), lookup)?;
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut found = false;
@@ -154,31 +165,84 @@ fn variable(word: &Word) -> Option<(&str, &str)> {
 
 struct Word {
     text: String,
-    /// No quote or backslash was used anywhere in it.
+    /// No quote, backslash or expansion was used anywhere in it.
     bare: bool,
-    /// How many bytes at the start came from unquoted, unescaped characters.
-    bare_prefix: usize,
+    /// Where in `text` the first quote, escape or expansion began.
+    first_special: Option<usize>,
 }
 
 impl Word {
+    /// Notes that something other than plain characters is being added now.
+    fn mark(&mut self) {
+        self.bare = false;
+        self.first_special.get_or_insert(self.text.len());
+    }
+
+    /// Whether the first `len` bytes are plain, unquoted characters.
     fn name_bare(&self, len: usize) -> bool {
-        self.bare_prefix >= len
+        self.first_special.is_none_or(|at| at > len)
     }
 }
 
-/// POSIX-style word splitting: white space separates words; single quotes keep
-/// everything; double quotes keep everything but `\"`, `\\`, `\$` and `` \` ``;
-/// a backslash outside quotes escapes the next character.
-fn split(input: &str) -> Result<Vec<Word>, ParseError> {
+type Chars<'a> = std::iter::Peekable<std::iter::Enumerate<std::str::Chars<'a>>>;
+
+/// Looks up an environment variable by name.
+type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn is_name_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+/// What follows a `$` already read at `at`: `NAME` or `{NAME}` become the
+/// variable's value (empty if unset); any other `$` stays as it is. `$(` and
+/// the forms of `${` that do more than name a variable are refused.
+fn dollar(chars: &mut Chars<'_>, at: usize, lookup: Lookup<'_>) -> Result<String, ParseError> {
+    let mut name = String::new();
+    match chars.peek().map(|&(_, c)| c) {
+        Some('(') => return Err(ParseError::Unsupported { at }),
+        Some('{') => {
+            chars.next();
+            loop {
+                match chars.next() {
+                    Some((_, '}')) => break,
+                    Some((_, c)) if c.is_ascii_alphanumeric() || c == '_' => name.push(c),
+                    _ => return Err(ParseError::Unsupported { at }),
+                }
+            }
+            if !name.chars().next().is_some_and(is_name_start) {
+                return Err(ParseError::Unsupported { at });
+            }
+        }
+        Some(c) if is_name_start(c) => {
+            while let Some(&(_, c)) = chars.peek() {
+                if !(c.is_ascii_alphanumeric() || c == '_') {
+                    break;
+                }
+                name.push(c);
+                chars.next();
+            }
+        }
+        _ => return Ok("$".to_owned()),
+    }
+    Ok(lookup(&name).unwrap_or_default())
+}
+
+/// Shell-style word splitting: white space separates words; single quotes keep
+/// everything; double quotes keep everything but `\"`, `\\`, `\$` and `` \` ``
+/// and expand `$NAME` and `${NAME}`; outside quotes a backslash escapes the
+/// next character, and `$NAME`, `${NAME}` and a leading `~` are expanded.
+/// A backslash before a newline joins the lines. Command substitution is
+/// refused, and an expanded value is never split further.
+fn split(input: &str, lookup: Lookup<'_>) -> Result<Vec<Word>, ParseError> {
     let mut words = Vec::new();
     let mut current: Option<Word> = None;
-    let mut chars = input.chars().enumerate();
+    let mut chars: Chars<'_> = input.chars().enumerate().peekable();
     while let Some((at, c)) = chars.next() {
         match c {
             c if c.is_whitespace() => words.extend(current.take()),
             '\'' => {
                 let word = current.get_or_insert_with(new_word);
-                word.bare = false;
+                word.mark();
                 loop {
                     match chars.next() {
                         Some((_, '\'')) => break,
@@ -189,7 +253,7 @@ fn split(input: &str) -> Result<Vec<Word>, ParseError> {
             }
             '"' => {
                 let word = current.get_or_insert_with(new_word);
-                word.bare = false;
+                word.mark();
                 loop {
                     match chars.next() {
                         Some((_, '"')) => break,
@@ -203,6 +267,8 @@ fn split(input: &str) -> Result<Vec<Word>, ParseError> {
                             }
                             None => return Err(ParseError::UnclosedQuote { at }),
                         },
+                        Some((at, '$')) => word.text.push_str(&dollar(&mut chars, at, lookup)?),
+                        Some((at, '`')) => return Err(ParseError::Unsupported { at }),
                         Some((_, c)) => word.text.push(c),
                         None => return Err(ParseError::UnclosedQuote { at }),
                     }
@@ -213,17 +279,28 @@ fn split(input: &str) -> Result<Vec<Word>, ParseError> {
                 Some((_, '\n')) => {}
                 Some((_, c)) => {
                     let word = current.get_or_insert_with(new_word);
-                    word.bare = false;
+                    word.mark();
                     word.text.push(c);
                 }
                 None => return Err(ParseError::TrailingBackslash),
             },
-            c => {
+            '$' => {
+                let value = dollar(&mut chars, at, lookup)?;
                 let word = current.get_or_insert_with(new_word);
-                word.text.push(c);
-                if word.bare_prefix == word.text.len() - c.len_utf8() {
-                    word.bare_prefix = word.text.len();
+                word.mark();
+                word.text.push_str(&value);
+            }
+            '`' => return Err(ParseError::Unsupported { at }),
+            '~' if current.is_none() && chars.peek().is_none_or(|&(_, n)| n == '/' || n.is_whitespace()) => {
+                let word = current.get_or_insert_with(new_word);
+                word.mark();
+                match lookup("HOME") {
+                    Some(home) => word.text.push_str(&home),
+                    None => word.text.push('~'),
                 }
+            }
+            c => {
+                current.get_or_insert_with(new_word).text.push(c);
             }
         }
     }
@@ -235,7 +312,7 @@ fn new_word() -> Word {
     Word {
         text: String::new(),
         bare: true,
-        bare_prefix: 0,
+        first_special: None,
     }
 }
 
@@ -339,6 +416,51 @@ mod tests {
         let c = custom("wrap \\\n  %command% -x \"a\\\nb\"");
         assert_eq!(c.prefix, os(&["wrap"]));
         assert_eq!(c.suffix, os(&["-x", "ab"]));
+    }
+
+    fn with_env(line: &str) -> Result<Custom, ParseError> {
+        let lookup = |name: &str| match name {
+            "HOME" => Some("/home/me".to_owned()),
+            "LIB" => Some("a b".to_owned()),
+            _ => None,
+        };
+        parse_with(&LaunchLine::new(line), &lookup)
+    }
+
+    #[test]
+    fn variables_and_home_are_expanded() {
+        let c =
+            with_env(r#"LD_PRELOAD=$HOME/lib.so "${HOME}/bin/wrap" ~/x ~ %command% "$LIB" '$HOME' \$HOME $NOPE- $ 5$"#)
+                .unwrap();
+        assert_eq!(
+            c.env,
+            vec![("LD_PRELOAD".to_owned(), OsString::from("/home/me/lib.so"))]
+        );
+        assert_eq!(c.prefix, os(&["/home/me/bin/wrap", "/home/me/x", "/home/me"]));
+        assert_eq!(c.suffix, os(&["a b", "$HOME", "$HOME", "-", "$", "5$"]));
+        // `~` only starts a word, and `~user` is left alone.
+        assert_eq!(with_env("a~ ~me %command%").unwrap().prefix, os(&["a~", "~me"]));
+    }
+
+    #[test]
+    fn substitution_is_refused_with_a_position() {
+        for (line, at) in [
+            ("a $(id) b", 2),
+            ("x `id`", 2),
+            (r#""$(id)""#, 1),
+            ("${HOME:-x}", 0),
+            ("${}", 0),
+        ] {
+            assert_eq!(with_env(line).unwrap_err(), ParseError::Unsupported { at }, "{line}");
+        }
+    }
+
+    #[test]
+    fn an_empty_quote_before_a_name_is_not_an_assignment() {
+        assert_eq!(with_env(r#"""A=1 %command%"#).unwrap().prefix, os(&["A=1"]));
+        assert_eq!(with_env(r#"A""=1 %command%"#).unwrap().prefix, os(&["A=1"]));
+        assert_eq!(with_env(r#"$HOME=1 %command%"#).unwrap().prefix, os(&["/home/me=1"]));
+        assert_eq!(with_env(r#"A="" %command%"#).unwrap().env.len(), 1);
     }
 
     #[test]

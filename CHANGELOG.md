@@ -18,11 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Steam's file list and downloads again only the parts that are damaged or
   missing. The game stays playable while a check is paused or has failed,
   and checking again carries on where it stopped.
-- A game's launch options in Steam's `%command%` form, such as
-  `VAR=1 gamemoderun %command% -novid`, are saved and applied when it
-  starts, around Proton and the Steam Linux Runtime too. They are never
-  written to the game's log. The Proton choices now live in `games.vdf`
-  with them; `compat.vdf` is read once to fill it and then left alone.
 
 ### Fixed
 

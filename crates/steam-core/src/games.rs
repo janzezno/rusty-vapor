@@ -6,6 +6,7 @@
 //! online again it tells Steam about them again.
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -317,16 +318,13 @@ impl Games {
             Err(err) => {
                 tracing::warn!(appid, %err, "could not start game");
                 self.forget_token(token.as_deref());
-                // Any failure may be the wrapper's, and its name stays out of the message.
+                // Only a missing or non-executable program can be the wrapper's;
+                // its name stays out of the message.
                 let wrapped = plan.custom.as_ref().is_some_and(|c| !c.prefix.is_empty());
-                let details = if wrapped {
-                    format!(
-                        "Could not start the program in your launch options, or {:?}: {err}",
-                        plan.program
-                    )
-                } else {
-                    format!("Could not start {:?}: {err}", plan.program)
-                };
+                let mut details = format!("Could not start {:?}: {err}", plan.program);
+                if wrapped && matches!(err.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) {
+                    details.push_str(". If that is not the game, check the program in your launch options.");
+                }
                 self.fail(appid, "Can't start", details);
                 return;
             }

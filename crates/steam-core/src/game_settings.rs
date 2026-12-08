@@ -28,8 +28,11 @@ const OLD_FILE_NAME: &str = "compat.vdf";
 /// no longer exists is ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartOption {
+    /// As in [`LaunchOption::executable`]; never empty for a saved choice.
     pub executable: String,
+    /// As in [`LaunchOption::arguments`]; may be empty.
     pub arguments: String,
+    /// As in [`LaunchOption::workingdir`]; empty for the install folder.
     pub workingdir: String,
 }
 
@@ -126,7 +129,8 @@ impl GameSettings {
             })
             .collect();
         let migrated = GameSettings { by_app };
-        // The old file stays, so an older build still finds its choices.
+        // The old file stays as it was, a snapshot: choices made from now on
+        // are saved only in games.vdf, so an older build won't see them.
         if let Err(err) = migrated.save_to(&path) {
             tracing::warn!(%err, "could not save the game settings moved from compat.vdf");
         }
