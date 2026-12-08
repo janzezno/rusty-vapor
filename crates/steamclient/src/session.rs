@@ -251,13 +251,28 @@ impl Session {
     /// Where the game keeps its files for this account:
     /// `<userdata>/<account id>/<appid>/local`.
     pub fn user_data_folder(&self) -> Option<PathBuf> {
+        Some(self.app_folder()?.join("local"))
+    }
+
+    /// Where `ISteamRemoteStorage` keeps the game's files for this account,
+    /// as the official client does: `<userdata>/<account id>/<appid>/remote`.
+    /// `None` without a userdata folder or a known account: files kept under
+    /// account 0 would never reach the account's cloud.
+    pub fn remote_folder(&self) -> Option<PathBuf> {
+        if self.steamid() == 0 {
+            return None;
+        }
+        Some(self.app_folder()?.join("remote"))
+    }
+
+    /// `<userdata>/<account id>/<appid>`. `None` without a userdata folder.
+    pub fn app_folder(&self) -> Option<PathBuf> {
         let account_id = self.steamid() as u32;
         Some(
             self.userdata
                 .as_ref()?
                 .join(account_id.to_string())
-                .join(self.appid.to_string())
-                .join("local"),
+                .join(self.appid.to_string()),
         )
     }
 }

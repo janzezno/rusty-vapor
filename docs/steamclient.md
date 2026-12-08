@@ -150,6 +150,34 @@ none: it keeps each game's last stats, works out from a successful store which
 achievements went from locked to unlocked (`stats::apply`), and shows each as
 a desktop notification (`org.freedesktop.Notifications` on the session bus).
 
+## Remote storage (Steam Cloud's API)
+
+The shim implements every `STEAMREMOTESTORAGE_INTERFACE_VERSION` Proton 10
+knows (`001` to `014` and `016`; Proton has no thunk for slot 24 of `005`).
+Files go to `<userdata>/<account id>/<appid>/remote/`, the official client's
+layout, and nothing leaves the machine: syncing that folder with Steam Cloud
+is rusty-vapor's job (issue #48). A write lands in `remote-partial/` beside
+it and is renamed into place. Names may use `\` or `/` between folders; `..`
+is refused, as is a name that goes through a symlink inside `remote/`. Files
+are only kept for a known account (the steam id isn't 0).
+
+- `GetQuota` takes `int32` pointers up to `013` and `uint64` ones from `014`
+  (Proton's copies of the SDK 1.35 and 1.41 headers). The quota reported is
+  1 GiB: the app's real one is in app info, which the shim doesn't have.
+- `FileWriteAsync` and `FileReadAsync` do their work at once and post
+  `SteamAPICallCompleted_t` (703: the call, the result's callback id and
+  size, 16 bytes). The game then fetches the result with
+  `Steam_GetAPICallResult` or `ISteamUtils::GetAPICallResult`, once.
+  `RemoteStorageFileWriteAsyncComplete_t` (1331) is an `EResult`;
+  `RemoteStorageFileReadAsyncComplete_t` (1332) is the call, an `EResult`,
+  the offset and the bytes read (20 bytes).
+- Finished async-call results wait for the game to fetch them, up to 1024.
+  Read data waits for `FileReadAsyncComplete`, up to 256 reads and 100 MiB
+  in all. Past either limit the oldest goes, so a game that never fetches
+  doesn't grow. No read returns more than 100 MiB, Steam's largest file.
+- `FileForget` and `SetSyncPlatforms` only check that the file exists until
+  there is a sync to honour them. Workshop (UGC) methods return 0.
+
 ## How rusty-vapor uses this
 
 See `crates/steam-core/src/steam_home.rs`: each game gets a private

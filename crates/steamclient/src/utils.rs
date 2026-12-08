@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_void};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::interfaces::{Code, Slot, Version};
-use crate::session;
+use crate::{callbacks, session};
 
 pub const CODE: Code = &[
     ("GetSecondsSinceAppActive", seconds_since_app_active as Slot),
@@ -13,7 +13,9 @@ pub const CODE: Code = &[
     ("GetIPCountry", ip_country as Slot),
     ("GetCurrentBatteryPower", battery_power as Slot),
     ("GetAppID", app_id as Slot),
+    ("IsAPICallCompleted", is_api_call_completed as Slot),
     ("GetAPICallFailureReason", api_call_failure_reason as Slot),
+    ("GetAPICallResult", api_call_result as Slot),
     ("GetSteamUILanguage", ui_language as Slot),
     ("IsRunningUnderProton", running_under_proton as Slot),
 ];
@@ -47,10 +49,33 @@ extern "C" fn app_id(_: *mut c_void) -> u32 {
     session::get().appid
 }
 
-/// `ESteamAPICallFailure`: `k_ESteamAPICallFailureInvalidHandle`, as no call
-/// handles are given out yet.
-extern "C" fn api_call_failure_reason(_: *mut c_void, _call: u64) -> i32 {
-    2
+/// `bool IsAPICallCompleted(SteamAPICall_t, bool *failed)`.
+unsafe extern "C" fn is_api_call_completed(_: *mut c_void, call: u64, failed: *mut bool) -> bool {
+    if !failed.is_null() {
+        // SAFETY: the caller gives a writable bool.
+        unsafe { *failed = !callbacks::is_known(call) };
+    }
+    callbacks::is_complete(call)
+}
+
+/// `ESteamAPICallFailure`: `k_ESteamAPICallFailureNone` (-1) for a call we
+/// made, since ours never fail on the way, else
+/// `k_ESteamAPICallFailureInvalidHandle` (2).
+extern "C" fn api_call_failure_reason(_: *mut c_void, call: u64) -> i32 {
+    if callbacks::is_known(call) { -1 } else { 2 }
+}
+
+/// `bool GetAPICallResult(SteamAPICall_t, void *out, int size, int expected, bool *failed)`.
+unsafe extern "C" fn api_call_result(
+    _: *mut c_void,
+    call: u64,
+    out: *mut c_void,
+    size: i32,
+    expected: i32,
+    failed: *mut bool,
+) -> bool {
+    // SAFETY: the caller gives `size` writable bytes and a writable bool, or nulls.
+    unsafe { callbacks::take_result(call, out.cast(), size, expected, failed) }
 }
 
 extern "C" fn ui_language(_: *mut c_void) -> *const c_char {

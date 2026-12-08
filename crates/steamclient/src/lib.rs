@@ -40,6 +40,8 @@ mod friends;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod interfaces;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod remote_storage;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod session;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod stats;

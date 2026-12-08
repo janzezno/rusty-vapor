@@ -39,24 +39,24 @@ pub extern "C" fn Steam_FreeLastCallback(pipe: i32) -> bool {
     callbacks::free_last(pipe)
 }
 
-/// The result of an async call. None are made yet, so there is never one.
+/// Copies the result of the async call `call` into `out` and forgets it.
+/// `false`, with the result kept, if there is none yet, it isn't of callback
+/// `expected`, or `size` is too small. `failed` is set for a handle never
+/// given out.
 ///
 /// # Safety
-/// `failed` must be null or writable.
+/// `out` must be null or writable for `size` bytes, `failed` null or writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Steam_GetAPICallResult(
     _pipe: i32,
-    _call: u64,
-    _out: *mut c_void,
-    _size: i32,
-    _expected: i32,
+    call: u64,
+    out: *mut c_void,
+    size: i32,
+    expected: i32,
     failed: *mut bool,
 ) -> bool {
-    if !failed.is_null() {
-        // SAFETY: the caller promised a writable bool.
-        unsafe { *failed = true };
-    }
-    false
+    // SAFETY: passed on from the caller.
+    unsafe { callbacks::take_result(call, out.cast(), size, expected, failed) }
 }
 
 /// Newer SDKs ask this for every interface version they use, and refuse to

@@ -302,6 +302,12 @@ fn game_sees_the_account_through_the_interfaces() {
     assert_eq!(ticket_data(10, 100, at, ticket.as_mut_ptr()), 0, "too small a buffer");
 
     user_stats(client, user, pipe, &stored);
+    remote_storage(
+        client,
+        user,
+        pipe,
+        &userdata.join(format!("{}/10/remote", STEAMID as u32)),
+    );
 
     // The same version gives the same object.
     assert_eq!(interface(c"SteamFriends017"), friends);
@@ -472,4 +478,177 @@ fn user_stats(client: *mut c_void, user: i32, pipe: i32, stored: &mpsc::Receiver
     assert!(call!(stats, 10, fn() -> bool));
     assert_eq!(next_callback(pipe), Some(1102));
     assert!(stored.try_recv().is_err());
+}
+
+/// `ISteamRemoteStorage` as a game saving through it sees it.
+fn remote_storage(client: *mut c_void, user: i32, pipe: i32, folder: &std::path::Path) {
+    // STEAMREMOTESTORAGE_INTERFACE_VERSION016: FileWrite 0, FileRead 1, FileWriteAsync 2,
+    // FileReadAsync 3, FileReadAsyncComplete 4, FileDelete 6, FileWriteStreamOpen 9,
+    // FileWriteStreamWriteChunk 10, FileWriteStreamClose 11, FileExists 13, GetFileSize 15,
+    // GetFileCount 18, GetFileNameAndSize 19, GetQuota 20.
+    let storage = call!(
+        client,
+        12,
+        fn(i32, i32, *const c_char) -> *mut c_void,
+        user,
+        pipe,
+        c"STEAMREMOTESTORAGE_INTERFACE_VERSION016".as_ptr()
+    );
+    let save = b"level 3, 120 coins";
+    assert!(call!(
+        storage,
+        0,
+        fn(*const c_char, *const u8, i32) -> bool,
+        c"saves\\slot1.sav".as_ptr(),
+        save.as_ptr(),
+        save.len() as i32
+    ));
+    assert_eq!(std::fs::read(folder.join("saves/slot1.sav")).unwrap(), save);
+    assert!(call!(
+        storage,
+        13,
+        fn(*const c_char) -> bool,
+        c"saves/slot1.sav".as_ptr()
+    ));
+    assert!(!call!(
+        storage,
+        13,
+        fn(*const c_char) -> bool,
+        c"saves/slot2.sav".as_ptr()
+    ));
+    assert_eq!(
+        call!(storage, 15, fn(*const c_char) -> i32, c"saves/slot1.sav".as_ptr()),
+        save.len() as i32
+    );
+    let mut buf = [0u8; 64];
+    assert_eq!(
+        call!(
+            storage,
+            1,
+            fn(*const c_char, *mut u8, i32) -> i32,
+            c"saves/slot1.sav".as_ptr(),
+            buf.as_mut_ptr(),
+            5
+        ),
+        5
+    );
+    assert_eq!(&buf[..5], b"level");
+    // A name that would leave the folder is refused.
+    assert!(!call!(
+        storage,
+        0,
+        fn(*const c_char, *const u8, i32) -> bool,
+        c"../escape".as_ptr(),
+        save.as_ptr(),
+        1
+    ));
+    assert!(!folder.parent().unwrap().join("escape").exists());
+
+    // A stream is written whole on close.
+    let stream = call!(storage, 9, fn(*const c_char) -> u64, c"options.cfg".as_ptr());
+    assert_ne!(stream, u64::MAX);
+    for chunk in [&b"vsync="[..], b"on"] {
+        assert!(call!(
+            storage,
+            10,
+            fn(u64, *const u8, i32) -> bool,
+            stream,
+            chunk.as_ptr(),
+            chunk.len() as i32
+        ));
+    }
+    assert!(!folder.join("options.cfg").exists());
+    assert!(call!(storage, 11, fn(u64) -> bool, stream));
+    assert_eq!(std::fs::read(folder.join("options.cfg")).unwrap(), b"vsync=on");
+
+    assert_eq!(call!(storage, 18, fn() -> i32), 2);
+    let mut size = 0i32;
+    assert_eq!(
+        string(call!(storage, 19, fn(i32, *mut i32) -> *const c_char, 0, &mut size)),
+        "options.cfg"
+    );
+    assert_eq!(size, 8);
+    assert_eq!(
+        string(call!(storage, 19, fn(i32, *mut i32) -> *const c_char, 1, &mut size)),
+        "saves/slot1.sav"
+    );
+    assert_eq!(
+        string(call!(storage, 19, fn(i32, *mut i32) -> *const c_char, 2, &mut size)),
+        ""
+    );
+    let (mut total, mut available) = (0u64, 0u64);
+    assert!(call!(
+        storage,
+        20,
+        fn(*mut u64, *mut u64) -> bool,
+        &mut total,
+        &mut available
+    ));
+    assert_eq!(total - available, save.len() as u64 + 8);
+
+    // Async calls end with SteamAPICallCompleted_t, then hand out their result once.
+    let call = call!(
+        storage,
+        2,
+        fn(*const c_char, *const u8, u32) -> u64,
+        c"async.sav".as_ptr(),
+        save.as_ptr(),
+        save.len() as u32
+    );
+    assert_ne!(call, 0);
+    let (id, data) = next_callback_data(pipe).unwrap();
+    assert_eq!(id, 703, "SteamAPICallCompleted_t");
+    assert_eq!(&data[0..8], &call.to_le_bytes());
+    assert_eq!(&data[8..12], &1331i32.to_le_bytes());
+    assert_eq!(&data[12..16], &4u32.to_le_bytes());
+    let (mut result, mut failed) = ([0u8; 4], true);
+    // SAFETY: four writable bytes and a bool.
+    assert!(unsafe { Steam_GetAPICallResult(pipe, call, result.as_mut_ptr().cast(), 4, 1331, &mut failed) });
+    assert!(!failed);
+    assert_eq!(i32::from_le_bytes(result), RESULT_OK);
+    // SAFETY: as above.
+    assert!(!unsafe { Steam_GetAPICallResult(pipe, call, result.as_mut_ptr().cast(), 4, 1331, &mut failed) });
+
+    let call = call!(
+        storage,
+        3,
+        fn(*const c_char, u32, u32) -> u64,
+        c"async.sav".as_ptr(),
+        9,
+        100
+    );
+    let (id, _) = next_callback_data(pipe).unwrap();
+    assert_eq!(id, 703);
+    let mut result = [0u8; 20];
+    // SAFETY: twenty writable bytes and a bool.
+    assert!(unsafe { Steam_GetAPICallResult(pipe, call, result.as_mut_ptr().cast(), 20, 1332, &mut failed) });
+    assert_eq!(&result[0..8], &call.to_le_bytes());
+    assert_eq!(&result[8..12], &RESULT_OK.to_le_bytes());
+    assert_eq!(&result[12..16], &9u32.to_le_bytes());
+    assert_eq!(&result[16..20], &9u32.to_le_bytes(), "bytes read");
+    assert!(call!(
+        storage,
+        4,
+        fn(u64, *mut u8, u32) -> bool,
+        call,
+        buf.as_mut_ptr(),
+        9
+    ));
+    assert_eq!(&buf[..9], b"120 coins");
+
+    assert!(call!(storage, 6, fn(*const c_char) -> bool, c"async.sav".as_ptr()));
+    assert!(!folder.join("async.sav").exists());
+
+    // Version 012 takes int32s in GetQuota (slot 17).
+    let old = interface(c"STEAMREMOTESTORAGE_INTERFACE_VERSION012");
+    let (mut total, mut available) = ([0i32, -1], [0i32, -1]);
+    assert!(call!(
+        old,
+        17,
+        fn(*mut i32, *mut i32) -> bool,
+        total.as_mut_ptr(),
+        available.as_mut_ptr()
+    ));
+    assert_eq!((total[1], available[1]), (-1, -1), "wrote past an int32");
+    assert_eq!(total[0] - available[0], save.len() as i32 + 8);
 }

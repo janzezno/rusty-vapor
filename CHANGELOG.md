@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer deletes that file after writing it.
 - A file that Steam's file list gives a size but no data is written at that
   size, so **Verify files** no longer reports it as damaged.
+- Games that save through Steam Cloud's API (`ISteamRemoteStorage`) can save
+  and load again under `libsteamclient.so`. Their files are kept in
+  `userdata/<account>/<app>/remote/` in rusty-vapor's data folder, as the
+  official client keeps them, but aren't synced with Steam Cloud yet.
 
 ## [0.1.0] - 2026-12-07
 
