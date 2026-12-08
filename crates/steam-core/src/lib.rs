@@ -12,12 +12,14 @@ pub mod compat;
 pub mod depots;
 pub mod dirs;
 pub mod friends;
+pub mod game_settings;
 pub mod games;
 pub mod installer;
 pub mod installs;
 #[cfg(target_os = "linux")]
 pub mod ipc;
 pub mod launch;
+pub mod launch_line;
 pub mod library;
 #[cfg(target_os = "linux")]
 mod notify;
