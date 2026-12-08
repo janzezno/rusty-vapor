@@ -858,7 +858,9 @@ impl Job {
         // A file can move from one depot to another in an update: the depot
         // that loses it would delete what the other one just wrote. Every
         // depot shares the install folder, so no depot deletes a path that
-        // any current depot still has.
+        // a depot being installed now still has. A depot Steam no longer
+        // gives a key for is not one of them: it counts as dropped, and its
+        // own files go, as they did before.
         let kept = paths_in(work.iter().map(|w| &w.manifest));
         for w in &mut work {
             w.plan.delete.retain(|path| !kept.contains(path));
