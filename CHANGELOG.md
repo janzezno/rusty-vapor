@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A game that connected to `libsteamclient.so` just as its stats arrived
   could get `UserStatsReceived_t` twice.
+- A chat message with tags nested thousands deep crashed rusty-vapor. Tags
+  past 32 levels now show as text.
+- An update that moves a file from one of a game's depots to another no
+  longer deletes that file after writing it.
+- A file that Steam's file list gives a size but no data is written at that
+  size, so **Verify files** no longer reports it as damaged.
 
 ## [0.1.0] - 2026-12-07
 

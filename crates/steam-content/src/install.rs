@@ -252,13 +252,16 @@ pub async fn run(
     let mut remaining: Vec<usize> = files.iter().map(|f| f.parts.len()).collect();
     let mut started = vec![false; files.len()];
 
-    // Files without data (empty files) are written right away.
+    // Files without chunks are written right away. Usually they are empty,
+    // but a manifest can give one a size and no data: it is zeros up to that
+    // size (DepotDownloader sets the length the same way), which is also the
+    // length `verify::check` expects.
     for (i, file) in files.iter().enumerate().filter(|(_, f)| f.parts.is_empty()) {
-        let (root, path, executable) = (root.clone(), file.path.clone(), file.executable);
+        let (root, path, executable, size) = (root.clone(), file.path.clone(), file.executable, file.size);
         blocking(move || {
             let target = safe_file(&root, &path, true, true)?;
             let part = part_path(&target);
-            open_part(&part, 0)?;
+            open_part(&part, size)?;
             if replace {
                 clear_wrong_kind(&root, &path, false)?;
             }
