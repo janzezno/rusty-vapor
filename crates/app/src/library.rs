@@ -99,13 +99,14 @@ pub fn is_installed(state: Option<&InstallState>) -> bool {
     )
 }
 
-/// The short line under a progress bar: the percentage, and the speed of a
-/// download or that files are being checked or repaired.
-pub fn progress_note(state: &InstallState, percent: f32, rate: u64) -> String {
+/// The short line under a progress bar: the percentage, and the download
+/// speed (from the servers) or that files are being checked or repaired.
+pub fn progress_note(state: &InstallState, percent: f32) -> String {
     match state {
         InstallState::Verifying { .. } => format!("Checking · {percent:.0}%"),
         InstallState::Downloading { repairing: Some(_), .. } => format!("Repairing · {percent:.0}%"),
-        _ => format!("{percent:.0}% · {}/s", human_size(rate)),
+        InstallState::Downloading { network_rate, .. } => format!("{percent:.0}% · {}/s", human_size(*network_rate)),
+        _ => format!("{percent:.0}%"),
     }
 }
 
@@ -572,10 +573,7 @@ fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, 
             note("Preparing…").into(),
             icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
         ]),
-        Some(
-            state @ (InstallState::Downloading { done, total, rate, .. }
-            | InstallState::Verifying { done, total, rate, .. }),
-        ) => {
+        Some(state @ (InstallState::Downloading { done, total, .. } | InstallState::Verifying { done, total, .. })) => {
             let percent = crate::library::percent(*done, *total);
             line(vec![
                 progress_bar(0.0..=100.0, percent)
@@ -583,7 +581,7 @@ fn install_controls<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, 
                     .girth(6)
                     .style(theme::progress)
                     .into(),
-                note(progress_note(state, percent, *rate)).width(110).into(),
+                note(progress_note(state, percent)).width(110).into(),
                 icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
             ])
         }

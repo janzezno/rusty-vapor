@@ -157,6 +157,13 @@ fn vertical(from: Color, to: Color) -> Background {
     ))
 }
 
+fn horizontal(from: Color, to: Color) -> Background {
+    // In iced an angle of π/2 runs left to right.
+    Background::Gradient(Gradient::Linear(
+        gradient::Linear::new(PI / 2.0).add_stop(0.0, from).add_stop(1.0, to),
+    ))
+}
+
 // Containers.
 
 /// A page: a rounded panel lifted off the window, fading slightly from top
@@ -245,6 +252,15 @@ pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
         background: Some(color.into()),
         border: border::rounded(999).color(BG).width(2),
         text_color: Some(ON_ACCENT),
+        ..container::Style::default()
+    }
+}
+
+/// A small round key in a graph's legend: the colour of its line.
+pub fn swatch(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(color.into()),
+        border: border::rounded(999),
         ..container::Style::default()
     }
 }
@@ -372,6 +388,23 @@ pub fn hero_shade(_theme: &Theme) -> container::Style {
 pub fn hero_fade(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(vertical(Color { a: 0.0, ..SURFACE }, SURFACE)),
+        ..container::Style::default()
+    }
+}
+
+/// The right edge of a hero banner, fading into the panel beside it.
+pub fn hero_side_fade(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(horizontal(Color { a: 0.0, ..SURFACE }, SURFACE)),
+        ..container::Style::default()
+    }
+}
+
+/// A panel beside or under a hero banner, in the colour the banner fades to.
+pub fn hero_panel(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(SURFACE.into()),
+        text_color: Some(TEXT),
         ..container::Style::default()
     }
 }

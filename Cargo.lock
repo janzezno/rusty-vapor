@@ -113,9 +113,11 @@ version = "0.1.0"
 dependencies = [
  "iced",
  "image",
+ "libc",
  "steam-core",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Steam's file list and downloads again only the parts that are damaged or
   missing. The game stays playable while a check is paused or has failed,
   and checking again carries on where it stopped.
+- The game that is downloading shows as a banner on the Downloads page: its
+  picture and logo with a graph of the last three minutes along the foot
+  (network speed as bars, disk write speed as a line, the bandwidth limit
+  dashed), and beside it the network, peak and disk speeds, the progress
+  and a pause button. A paused download stays on the banner, with a resume
+  button, until another game starts downloading. Hovering a bar of the graph
+  shows the download and disk write speeds for those seconds.
+- The speed shown for a download, in the status bar and on the library and
+  game pages, is now the download speed from the servers. It was the speed
+  files were written to disk, which runs higher because downloads are
+  compressed.
 
 ### Fixed
 

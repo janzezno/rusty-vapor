@@ -3,6 +3,7 @@
 //! All network work happens in the `steam-core` client task. This file only
 //! keeps screen state, renders it, and turns button presses into commands.
 
+mod clock;
 mod downloads;
 mod friends;
 mod game;
@@ -12,6 +13,7 @@ mod library;
 mod login;
 mod settings;
 mod shell;
+mod speed;
 mod theme;
 mod ui;
 
@@ -88,6 +90,8 @@ enum Message {
     SetCompatTool(u32, String),
     BandwidthInput(String),
     SaveBandwidthLimit,
+    /// A second passed while a game downloads: note its speeds for the graph.
+    SampleSpeed,
     Navigate(Page),
     OpenGame(u32),
     RefreshAchievements(u32),
@@ -187,6 +191,15 @@ struct App {
     chat_input: String,
     bandwidth_input: String,
     bandwidth_error: Option<String>,
+    /// The saved bandwidth limit in bytes per second; 0 for none.
+    bandwidth_limit: u64,
+    /// The download and disk write speeds, sampled every second while a game
+    /// downloads.
+    speed: speed::History,
+    /// The speed graph as last drawn; cleared when there is something new to draw.
+    speed_graph: iced::widget::canvas::Cache,
+    /// The download the Downloads page's banner shows.
+    download_banner: Option<downloads::Banner>,
 }
 
 impl App {
@@ -234,6 +247,10 @@ impl App {
             chat_input: String::new(),
             bandwidth_input: String::new(),
             bandwidth_error: None,
+            bandwidth_limit: 0,
+            speed: speed::History::default(),
+            speed_graph: iced::widget::canvas::Cache::new(),
+            download_banner: None,
         }
     }
 
@@ -359,6 +376,13 @@ impl App {
                     Some(bytes) => self.send(Command::SetBandwidthLimit(bytes)),
                     None => self.bandwidth_error = Some("Enter 0.01–10,000 MB/s, or leave blank for no limit.".into()),
                 }
+            }
+            Message::SampleSpeed => {
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                self.speed.push(self.speed_now(), at);
+                self.speed_graph.clear();
             }
             Message::OpenGame(appid) => {
                 self.page = Page::Game(appid);
@@ -500,6 +524,13 @@ impl App {
                         self.finished.push(*appid);
                     }
                 }
+                let banner = downloads::next_banner(self.download_banner, &installs);
+                if banner.map(|b| b.appid) != self.download_banner.map(|b| b.appid) {
+                    // The graph belongs to the game on the banner.
+                    self.speed = speed::History::default();
+                    self.speed_graph.clear();
+                }
+                self.download_banner = banner;
                 // A check's result holds only until the app is queued,
                 // updated or uninstalled.
                 self.verified
@@ -539,6 +570,8 @@ impl App {
                 }
             }
             Update::BandwidthLimit { bytes_per_sec, error } => {
+                self.bandwidth_limit = bytes_per_sec;
+                self.speed_graph.clear();
                 self.bandwidth_input = if bytes_per_sec == 0 {
                     String::new()
                 } else {
@@ -574,7 +607,38 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([Subscription::run(client_worker), iced::event::listen_with(window_event)])
+        // The speed is sampled only while something downloads, whatever page
+        // is open, so the graph has a history when the page opens and no
+        // timer runs while idle.
+        let sampler = if self.downloading() {
+            iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::SampleSpeed)
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([
+            Subscription::run(client_worker),
+            iced::event::listen_with(window_event),
+            sampler,
+        ])
+    }
+
+    /// Whether a game is downloading now (not waiting or preparing).
+    fn downloading(&self) -> bool {
+        self.installs
+            .values()
+            .any(|s| matches!(s, InstallState::Downloading { .. }))
+    }
+
+    /// How fast what is downloading arrives and is written to disk.
+    fn speed_now(&self) -> speed::Sample {
+        let mut now = speed::Sample::default();
+        for state in self.installs.values() {
+            if let InstallState::Downloading { rate, network_rate, .. } = state {
+                now.download += network_rate;
+                now.disk += rate;
+            }
+        }
+        now
     }
 
     fn view(&self) -> Element<'_, Message> {

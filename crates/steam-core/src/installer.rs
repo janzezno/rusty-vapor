@@ -54,8 +54,13 @@ pub enum InstallState {
         /// Bytes written so far and in all, uncompressed.
         done: u64,
         total: u64,
-        /// Recent speed in bytes per second.
+        /// Recent speed at which files are written, in bytes per second.
+        /// `done` grows at this rate, so it is the one to estimate time by.
         rate: u64,
+        /// Recent speed at which data arrives from the servers, in bytes per
+        /// second. Chunks are compressed, so it is usually below `rate`; the
+        /// bandwidth limit applies to it.
+        network_rate: u64,
         /// For the repair after a file check: how many damaged or missing
         /// entries it makes again.
         repairing: Option<usize>,
@@ -85,6 +90,16 @@ pub enum VerifyResult {
 
 /// How often unfinished-install progress is written to disk.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
+
+/// Folds the latest speed into a running one, smoothing over about two
+/// seconds of samples.
+fn smooth(rate: &mut f64, current: f64) {
+    *rate = if *rate == 0.0 {
+        current
+    } else {
+        *rate * 0.8 + current * 0.2
+    };
+}
 
 fn load_bandwidth_limit() -> u64 {
     let Some(path) = crate::dirs::app_data_dir().map(|dir| dir.join("bandwidth_limit")) else {
@@ -148,9 +163,10 @@ struct Running {
     appid: u32,
     task: AbortOnDrop<Result<Finished, JobError>>,
     counters: Arc<Counters>,
-    /// Last sample for the speed: when, and bytes done then.
-    sampled: (Instant, u64),
+    /// Last sample for the speeds: when, and bytes done and received then.
+    sampled: (Instant, u64, u64),
     rate: f64,
+    network_rate: f64,
     /// Whether the last sample was of a file check, to start the speed over
     /// when the check turns into a repair.
     checking: bool,
@@ -169,6 +185,8 @@ pub(crate) struct Finished {
 struct Counters {
     /// Bytes written, or read while checking files.
     done: AtomicU64,
+    /// Bytes received from the content servers, shared with the CDN client.
+    received: Arc<AtomicU64>,
     /// 0 while preparing.
     total: AtomicU64,
     /// Files are being checked, not written.
@@ -408,8 +426,9 @@ impl Installer {
             appid,
             task: AbortOnDrop(tokio::spawn(job.run())),
             counters,
-            sampled: (Instant::now(), 0),
+            sampled: (Instant::now(), 0, 0),
             rate: 0.0,
+            network_rate: 0.0,
             checking: false,
         });
     }
@@ -484,28 +503,35 @@ impl Installer {
         let Some(running) = &mut self.running else { return false };
         let total = running.counters.total.load(Ordering::Relaxed);
         if total == 0 {
-            return false; // still preparing
+            // Still preparing. Manifests arrive now; leave them out of the
+            // first speed sample.
+            let received = running.counters.received.load(Ordering::Relaxed);
+            running.sampled = (Instant::now(), 0, received);
+            return false;
         }
         let done = running.counters.done.load(Ordering::Relaxed);
+        let received = running.counters.received.load(Ordering::Relaxed);
         let now = Instant::now();
         let checking = running.counters.checking.load(Ordering::Relaxed);
         if checking != running.checking {
             // A new phase counts from 0 again: start the speed over.
             running.checking = checking;
-            running.sampled = (now, 0);
+            running.sampled = (now, 0, received);
             running.rate = 0.0;
+            running.network_rate = 0.0;
         }
         let seconds = now.duration_since(running.sampled.0).as_secs_f64();
         if seconds > 0.0 {
-            let current = done.saturating_sub(running.sampled.1) as f64 / seconds;
-            // Smooth over about two seconds of samples.
-            running.rate = if running.rate == 0.0 {
-                current
-            } else {
-                running.rate * 0.8 + current * 0.2
-            };
+            smooth(
+                &mut running.rate,
+                done.saturating_sub(running.sampled.1) as f64 / seconds,
+            );
+            smooth(
+                &mut running.network_rate,
+                received.saturating_sub(running.sampled.2) as f64 / seconds,
+            );
         }
-        running.sampled = (now, done);
+        running.sampled = (now, done, received);
         let rate = running.rate as u64;
         let damaged = running.counters.damaged.load(Ordering::Relaxed);
         let state = if checking {
@@ -520,6 +546,7 @@ impl Installer {
                 done,
                 total,
                 rate,
+                network_rate: running.network_rate as u64,
                 repairing: (damaged > 0).then_some(damaged),
             }
         };
@@ -787,8 +814,11 @@ impl Job {
         lib.write_acf(&app)?;
 
         let servers = cdn::servers(conn, self.cell_id, appid).await?;
-        let cdn =
-            Arc::new(CdnClient::new(self.http.clone(), servers).with_bandwidth_limit(self.bandwidth_limit.clone()));
+        let cdn = Arc::new(
+            CdnClient::new(self.http.clone(), servers)
+                .with_bandwidth_limit(self.bandwidth_limit.clone())
+                .with_received_counter(self.counters.received.clone()),
+        );
 
         // Manifests and plans first, so the total size is known up front.
         let mut work = Vec::new();
@@ -1116,8 +1146,11 @@ impl Job {
             return Ok(cdn.clone());
         }
         let servers = cdn::servers(&self.conn, self.cell_id, self.appid).await?;
-        let cdn =
-            Arc::new(CdnClient::new(self.http.clone(), servers).with_bandwidth_limit(self.bandwidth_limit.clone()));
+        let cdn = Arc::new(
+            CdnClient::new(self.http.clone(), servers)
+                .with_bandwidth_limit(self.bandwidth_limit.clone())
+                .with_received_counter(self.counters.received.clone()),
+        );
         *slot = Some(cdn.clone());
         Ok(cdn)
     }

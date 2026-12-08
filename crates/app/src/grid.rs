@@ -554,17 +554,12 @@ fn action<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
             note("Preparing…").width(Fill).into(),
             icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
         ]),
-        Some(
-            state @ (InstallState::Downloading { done, total, rate, .. }
-            | InstallState::Verifying { done, total, rate, .. }),
-        ) => {
+        Some(state @ (InstallState::Downloading { done, total, .. } | InstallState::Verifying { done, total, .. })) => {
             let percent = crate::library::percent(*done, *total);
             column![
                 progress_bar(0.0..=100.0, percent).girth(5).style(theme::progress),
                 line(vec![
-                    note(crate::library::progress_note(state, percent, *rate))
-                        .width(Fill)
-                        .into(),
+                    note(crate::library::progress_note(state, percent)).width(Fill).into(),
                     icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),
                 ]),
             ]

@@ -79,6 +79,8 @@ pub struct CdnClient {
     servers: Vec<CdnServer>,
     next: AtomicUsize,
     bytes_per_sec: Arc<AtomicU64>,
+    /// Bytes of response bodies received so far, as served (compressed).
+    received: Arc<AtomicU64>,
     rate: tokio::sync::Mutex<RateState>,
     slow_request: tokio::sync::Semaphore,
 }
@@ -97,6 +99,7 @@ impl CdnClient {
             servers,
             next: AtomicUsize::new(0),
             bytes_per_sec: Arc::new(AtomicU64::new(0)),
+            received: Arc::new(AtomicU64::new(0)),
             rate: tokio::sync::Mutex::new(RateState {
                 last: Instant::now(),
                 available: 0.0,
@@ -109,6 +112,13 @@ impl CdnClient {
     /// Share a live bandwidth setting with the installer.
     pub fn with_bandwidth_limit(mut self, bytes_per_sec: Arc<AtomicU64>) -> Self {
         self.bytes_per_sec = bytes_per_sec;
+        self
+    }
+
+    /// Count the bytes received from the servers into `received`, for the
+    /// installer's download speed.
+    pub fn with_received_counter(mut self, received: Arc<AtomicU64>) -> Self {
+        self.received = received;
         self
     }
 
@@ -169,6 +179,7 @@ impl CdnClient {
             .map_err(|_| Error::Timeout)??
         {
             self.pace(chunk.len()).await;
+            self.received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             body.extend_from_slice(&chunk);
         }
         Ok(Bytes::from(body))

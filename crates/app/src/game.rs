@@ -486,10 +486,7 @@ fn main_action<'a>(
         .spacing(8)
         .align_y(Center)
         .into(),
-        Some(
-            state @ (InstallState::Downloading { done, total, rate, .. }
-            | InstallState::Verifying { done, total, rate, .. }),
-        ) => {
+        Some(state @ (InstallState::Downloading { done, total, .. } | InstallState::Verifying { done, total, .. })) => {
             let percent = crate::library::percent(*done, *total);
             row![
                 column![
@@ -497,7 +494,7 @@ fn main_action<'a>(
                         .length(ACTION_WIDTH)
                         .girth(6)
                         .style(theme::progress),
-                    note(crate::library::progress_note(state, percent, *rate)),
+                    note(crate::library::progress_note(state, percent)),
                 ]
                 .spacing(6),
                 icon_button(icons::PAUSE, "Pause", Some(Message::Pause(id))),

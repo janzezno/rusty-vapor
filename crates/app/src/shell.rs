@@ -106,8 +106,7 @@ pub fn status_bar<'a>(downloads: DownloadSummary<'a>, unread: u32, friends_open:
     let summary: Element<'a, Message> = match downloads.active {
         Some((
             name,
-            state @ (InstallState::Downloading { done, total, rate, .. }
-            | InstallState::Verifying { done, total, rate, .. }),
+            state @ (InstallState::Downloading { done, total, .. } | InstallState::Verifying { done, total, .. }),
         )) => {
             let percent = crate::library::percent(*done, *total);
             let glyph = if matches!(state, InstallState::Verifying { .. }) {
@@ -122,7 +121,7 @@ pub fn status_bar<'a>(downloads: DownloadSummary<'a>, unread: u32, friends_open:
                     .length(140)
                     .girth(4)
                     .style(theme::progress),
-                text(crate::library::progress_note(state, percent, *rate))
+                text(crate::library::progress_note(state, percent))
                     .size(12)
                     .style(theme::muted),
             ]

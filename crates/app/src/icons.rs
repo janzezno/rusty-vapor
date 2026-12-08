@@ -33,6 +33,5 @@ pub const LOADER: char = '\u{e10a}';
 pub const QR_CODE: char = '\u{e1df}';
 pub const CIRCLE: char = '\u{e076}';
 pub const USER: char = '\u{e19f}';
-pub const GAUGE: char = '\u{e1bf}';
 pub const SHIELD_CHECK: char = '\u{e1ff}';
 pub const CPU: char = '\u{e0a9}';
