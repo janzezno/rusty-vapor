@@ -171,9 +171,10 @@ are only kept for a known account (the steam id isn't 0).
   `RemoteStorageFileWriteAsyncComplete_t` (1331) is an `EResult`;
   `RemoteStorageFileReadAsyncComplete_t` (1332) is the call, an `EResult`,
   the offset and the bytes read (20 bytes).
-- Finished async-call results wait for the game to fetch them, up to 1024;
-  read data waits for `FileReadAsyncComplete`, up to 100 MiB in all. Past
-  either, the oldest goes, so a game that never fetches doesn't grow.
+- Finished async-call results wait for the game to fetch them, up to 1024.
+  Read data waits for `FileReadAsyncComplete`, up to 256 reads and 100 MiB
+  in all. Past either limit the oldest goes, so a game that never fetches
+  doesn't grow. No read returns more than 100 MiB, Steam's largest file.
 - `FileForget` and `SetSyncPlatforms` only check that the file exists until
   there is a sync to honour them. Workshop (UGC) methods return 0.
 

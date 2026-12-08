@@ -201,13 +201,15 @@ fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Reads up to `len` bytes of `path` from `offset`.
+/// Reads up to `len` bytes of `path` from `offset`, and never more than
+/// [`MAX_FILE`], even from a larger file put in the folder by hand.
 fn read(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    let len = len.min(MAX_FILE);
     let mut file = fs::File::open(path)?;
     // Games pass the size of their buffer, often far above the file's.
     let left = file.metadata()?.len().saturating_sub(offset);
     file.seek(SeekFrom::Start(offset))?;
-    let mut data = Vec::with_capacity(len.min(MAX_FILE).min(left as usize));
+    let mut data = Vec::with_capacity(len.min(left as usize));
     file.take(len as u64).read_to_end(&mut data)?;
     Ok(data)
 }
@@ -324,10 +326,16 @@ unsafe extern "C" fn file_read_async(_: *mut c_void, name: *const c_char, offset
 /// never calls `FileReadAsyncComplete` would otherwise hold every file it
 /// read; one file of the largest size always fits.
 const MAX_PENDING_READS: usize = MAX_FILE;
+/// The most uncollected reads kept, whatever their size: empty ones, such as
+/// reads past the end of a file, would otherwise pile up.
+const MAX_PENDING_READ_CALLS: usize = 256;
 
 /// Keeps `data` for `call`, dropping the oldest uncollected reads beyond
-/// [`MAX_PENDING_READS`].
+/// [`MAX_PENDING_READS`] bytes or [`MAX_PENDING_READ_CALLS`] reads.
 fn keep_read(reads: &mut BTreeMap<u64, Vec<u8>>, call: u64, data: Vec<u8>) {
+    while reads.len() >= MAX_PENDING_READ_CALLS {
+        reads.pop_first();
+    }
     let mut total: usize = data.len() + reads.values().map(Vec::len).sum::<usize>();
     while total > MAX_PENDING_READS {
         let Some((_, old)) = reads.pop_first() else {
@@ -1348,5 +1356,23 @@ mod tests {
         assert_eq!(reads.keys().copied().collect::<Vec<_>>(), [2, 3]);
         keep_read(&mut reads, 4, vec![0; MAX_PENDING_READS]);
         assert_eq!(reads.keys().copied().collect::<Vec<_>>(), [4]);
+    }
+
+    #[test]
+    fn empty_uncollected_reads_are_bounded() {
+        let mut reads = BTreeMap::new();
+        for call in 1..=MAX_PENDING_READ_CALLS as u64 + 10 {
+            keep_read(&mut reads, call, Vec::new());
+        }
+        assert_eq!(reads.len(), MAX_PENDING_READ_CALLS);
+        assert_eq!(reads.first_key_value().map(|(k, _)| *k), Some(11));
+    }
+
+    #[test]
+    fn reads_stop_at_the_largest_cloud_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("big.sav");
+        fs::File::create(&file).unwrap().set_len(MAX_FILE as u64 + 1).unwrap();
+        assert_eq!(read(&file, 0, usize::MAX).unwrap().len(), MAX_FILE);
     }
 }
