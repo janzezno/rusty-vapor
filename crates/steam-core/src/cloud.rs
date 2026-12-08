@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use sha1::{Digest, Sha1};
@@ -55,25 +56,38 @@ const HTTP_POST: i32 = 3;
 const RESULT_OK: u32 = 1;
 const RESULT_FAIL: u32 = 2;
 
+/// Why a Cloud operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A call to Steam failed, or the connection is gone.
     #[error(transparent)]
     Net(#[from] steam_net::Error),
-    /// The text has no URL in it: see the module docs.
+    /// A file body could not be sent or fetched. The text has no URL in it:
+    /// see the module docs.
     #[error("Steam Cloud transfer failed: {0}")]
     Http(String),
+    /// A storage host answered with this non-success status.
     #[error("Steam Cloud storage answered HTTP {0}")]
     HttpStatus(u16),
+    /// Steam keeps the file encrypted, or wants it uploaded encrypted.
     #[error("this game's Steam Cloud files are encrypted, which rusty-vapor can't sync yet")]
     Encrypted,
+    /// Steam or a storage host sent something that makes no sense.
     #[error("bad data from Steam Cloud: {0}")]
     BadData(&'static str),
+    /// Steam refused to commit the uploaded file with this cloud name.
     #[error("Steam Cloud did not take the file {0}")]
     NotCommitted(String),
+    /// The file with this name is over Steam's 100 MiB a file, on either side.
     #[error("the Cloud file {0} is over Steam's 100 MiB a file")]
     TooLarge(String),
+    /// Reading or writing the app's folder failed.
     #[error(transparent)]
     Io(#[from] io::Error),
+    /// A disk task panicked or the runtime shut down under it; the panic,
+    /// if any, was already reported by the panic hook.
+    #[error("a Steam Cloud disk task stopped before it finished")]
+    Stopped,
 }
 
 /// The platform a game runs as, which decides the cloud files meant for it.
@@ -81,6 +95,7 @@ pub enum Error {
 pub enum Platform {
     /// A Windows build, also under Proton.
     Windows,
+    /// A native Linux build.
     Linux,
 }
 
@@ -99,7 +114,9 @@ impl Platform {
 pub struct File {
     /// The name the game uses, with `/` between folders.
     pub name: String,
+    /// SHA-1 of the content, uncompressed.
     pub sha: [u8; 20],
+    /// Bytes, uncompressed.
     pub size: u64,
     /// Unix seconds: the cloud's timestamp, or the local file's modification time.
     pub time: u64,
@@ -190,20 +207,25 @@ impl SyncState {
 /// How the cloud lists a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listed {
+    /// The cloud has this file.
     Present,
+    /// The file was deleted from the cloud.
     Deleted,
     /// Not for this sync: an Auto-Cloud file, another platform's, forgotten,
-    /// or with a name that can't be a path. Its record entry is kept as is.
+    /// or with a name that can't be a path. Neither side's copy is touched
+    /// and its record entry is kept as is.
     Ignored,
 }
 
 /// The cloud's answer to "what changed since the record".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changelist {
+    /// The cloud's change number now: what the record moves to once synced.
     pub change_number: u64,
     /// Only files changed since the record's change number are listed;
     /// otherwise every file is, and one not listed is gone from the cloud.
     pub delta: bool,
+    /// Each listed file as the cloud has it, and how it is listed.
     pub files: Vec<(File, Listed)>,
 }
 
@@ -263,33 +285,43 @@ pub struct Transfer {
 /// means the file was deleted there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
+    /// The copy in `remote/`.
     pub local: Option<File>,
+    /// The copy in the cloud.
     pub cloud: Option<File>,
 }
 
 /// Which copy a conflict keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
+    /// The copy in `remote/`: it is uploaded, or its absence deletes the cloud's.
     Local,
+    /// The cloud's copy: it is downloaded, or its absence deletes the local one.
     Cloud,
 }
 
 /// What a sync has to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
+    /// Cloud files to bring into `remote/`.
     pub download: Vec<Transfer>,
     /// Names in `remote/`.
     pub delete_local: Vec<String>,
+    /// Local files to send to the cloud.
     pub upload: Vec<Transfer>,
     /// Names in the cloud.
     pub delete_cloud: Vec<String>,
+    /// Files changed on both sides, which wait for [`Plan::resolve`].
     pub conflicts: Vec<Conflict>,
     /// Files that are the same on both sides, as they are locally: recorded as synced.
     pub same: Vec<File>,
+    /// Record entries, by [`key`], for files now gone from both sides.
+    pub forget: Vec<String>,
 }
 
 impl Plan {
-    /// Whether nothing needs copying or deleting.
+    /// Whether nothing needs copying or deleting, and no conflict waits.
+    /// The record may still change through [`Plan::same`] and [`Plan::forget`].
     pub fn is_empty(&self) -> bool {
         self.download.is_empty()
             && self.delete_local.is_empty()
@@ -298,7 +330,9 @@ impl Plan {
             && self.conflicts.is_empty()
     }
 
-    /// Settles every conflict in favour of `side`.
+    /// Settles every conflict in favour of `side`: the kept copy is copied
+    /// over the other, and a kept absence deletes the other side's file.
+    /// [`Plan::conflicts`] is empty afterwards.
     pub fn resolve(&mut self, side: Side) {
         for Conflict { local, cloud } in std::mem::take(&mut self.conflicts) {
             let (local_name, cloud_name) = names(local.as_ref(), cloud.as_ref(), None);
@@ -321,7 +355,8 @@ impl Plan {
 }
 
 /// The name a file is matched by on both sides: lowercase, `/` between
-/// folders. `None` for a name that can't be a path in `remote/`.
+/// folders, empty and `.` parts dropped. `None` for a name that can't be a
+/// path in `remote/`: empty once those are dropped, or with a `..` part.
 pub fn key(name: &str) -> Option<String> {
     let rel = relative(name)?;
     let parts: Vec<_> = rel
@@ -347,30 +382,49 @@ fn relative(name: &str) -> Option<PathBuf> {
 
 /// Works out what a sync has to do, from the record, the files in `remote/`
 /// (by [`key`]) and the cloud's changes.
+///
+/// Each file is compared on three sides: local, cloud and record. One that
+/// changed on one side only is copied or deleted on the other; one that
+/// changed on both is a [`Conflict`]. A key the cloud lists only as
+/// [`Listed::Ignored`] is left out whole, local copy and record included.
 pub fn plan(record: &SyncState, local: &BTreeMap<String, File>, changes: &Changelist) -> Plan {
     let mut cloud: BTreeMap<String, Option<File>> = if changes.delta {
         record.files.iter().map(|(k, f)| (k.clone(), Some(f.clone()))).collect()
     } else {
         BTreeMap::new()
     };
+    let (mut listed_keys, mut ignored) = (BTreeSet::new(), BTreeSet::new());
     for (file, listed) in &changes.files {
         let Some(k) = key(&file.name) else { continue };
         match listed {
-            Listed::Present => cloud.insert(k, Some(file.clone())),
-            Listed::Deleted => cloud.insert(k, None),
-            Listed::Ignored => cloud.insert(k.clone(), record.files.get(&k).cloned()),
+            Listed::Present => cloud.insert(k.clone(), Some(file.clone())),
+            Listed::Deleted => cloud.insert(k.clone(), None),
+            Listed::Ignored => {
+                ignored.insert(k);
+                continue;
+            }
         };
+        listed_keys.insert(k);
     }
+    // An ignored cloud file may belong to another platform: uploading a local
+    // file of the same name would replace it for every platform.
+    ignored.retain(|k| !listed_keys.contains(k));
 
     let keys: BTreeSet<&String> = local.keys().chain(cloud.keys()).chain(record.files.keys()).collect();
     let mut plan = Plan::default();
-    for k in keys {
+    for k in keys.into_iter().filter(|k| !ignored.contains(*k)) {
         let l = local.get(k);
         let c = cloud.get(k).and_then(Option::as_ref);
         let b = record.files.get(k);
         let (local_name, cloud_name) = names(l, c, b);
         if same(l, c) {
-            plan.same.extend(l.cloned());
+            match l {
+                Some(file) => plan.same.push(file.clone()),
+                // Gone from both sides: a stale entry would make a new file
+                // of this name look changed on both.
+                None if b.is_some() => plan.forget.push(k.clone()),
+                None => {}
+            }
         } else if same(l, b) {
             match c {
                 Some(file) => plan.download.push(Transfer {
@@ -501,31 +555,41 @@ fn from_hex(text: &str) -> Option<[u8; 20]> {
 
 /// What a sync needs to talk to Steam about one app.
 pub struct Ctx<'a> {
+    /// The logged-on connection the `Cloud` service calls go over.
     pub conn: &'a Connection,
+    /// For file bodies to and from the storage hosts.
     pub http: &'a HttpClient,
+    /// The app whose files are synced.
     pub appid: u32,
     /// `<userdata>/<account id>/<appid>`: holds `remote/` and [`STATE_FILE`].
     pub app_dir: &'a Path,
+    /// The platform the game runs as here.
     pub platform: Platform,
     /// This install's [`client_id`].
     pub client_id: u64,
     /// The name other machines see for this one.
     pub machine_name: &'a str,
+    /// This client's Steam cell id, sent with each upload.
     pub cell_id: u32,
 }
 
 /// What a sync did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
+    /// Files brought into `remote/`.
     pub downloaded: usize,
+    /// Files sent to the cloud.
     pub uploaded: usize,
+    /// Files deleted from `remote/`.
     pub deleted_local: usize,
+    /// Files deleted from the cloud.
     pub deleted_cloud: usize,
 }
 
 /// How a sync ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
+    /// Both sides match now; this is what moved.
     Synced(Report),
     /// Nothing was changed: the player has to pick a side, then sync again
     /// with it.
@@ -533,42 +597,38 @@ pub enum Outcome {
 }
 
 /// Syncs the app's `remote/` folder with the cloud, both ways. With
-/// `choice`, conflicts are settled in its favour and Steam is told so;
-/// without, any conflict stops the sync before anything changes.
+/// `choice`, conflicts are settled in its favour, and Steam is told so once
+/// the sync has gone through; without, any conflict stops the sync before
+/// anything changes.
 ///
 /// The record is saved even when a step fails, so what was done counts.
 ///
 /// # Errors
 /// From Steam, the storage hosts or the disk. An encrypted file stops the
-/// sync with [`Error::Encrypted`] before that file is touched.
+/// sync with [`Error::Encrypted`] before that file is touched. A disk task
+/// that panics or is cancelled gives [`Error::Stopped`].
 pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error> {
     let state_path = ctx.app_dir.join(STATE_FILE);
     let remote = ctx.app_dir.join("remote");
     let (mut record, local) = {
         let (state_path, remote) = (state_path.clone(), remote.clone());
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let record = SyncState::load_from(&state_path);
             let local = scan(&remote, &record)?;
             Ok::<_, io::Error>((record, local))
         })
-        .await
-        .expect("cloud scan task")?
+        .await??
     };
     let changes = changelist(ctx, record.change_number).await?;
     let mut plan = plan(&record, &local, &changes);
+    let mut resolved = None;
     if !plan.conflicts.is_empty() {
         let Some(side) = choice else {
             tracing::info!(appid = ctx.appid, count = plan.conflicts.len(), "Steam Cloud conflict");
             return Ok(Outcome::Conflicts(plan.conflicts));
         };
         plan.resolve(side);
-        ctx.conn.notify_service(
-            "Cloud.ClientConflictResolution#1",
-            &CCloudClientConflictResolutionNotification {
-                appid: Some(ctx.appid),
-                chose_local_files: Some(side == Side::Local),
-            },
-        )?;
+        resolved = Some(side);
     }
     tracing::info!(
         appid = ctx.appid,
@@ -586,6 +646,9 @@ pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error>
             .files
             .insert(key(&file.name).expect("scanned names have keys"), file);
     }
+    for k in std::mem::take(&mut plan.forget) {
+        record.files.remove(&k);
+    }
     let mut report = Report::default();
     let result = apply(ctx, &plan, &remote, &mut record, &mut report).await;
     // A file not brought down would be missed by the next delta list, so the
@@ -595,13 +658,27 @@ pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error>
     }
     let saved = {
         let record = record.clone();
-        tokio::task::spawn_blocking(move || record.save_to(&state_path))
-            .await
-            .expect("cloud record task")
+        blocking(move || record.save_to(&state_path)).await
     };
     result?;
-    saved?;
+    saved??;
+    // Only now: Steam should not hear of a choice that was never carried out.
+    if let Some(side) = resolved {
+        ctx.conn.notify_service(
+            "Cloud.ClientConflictResolution#1",
+            &CCloudClientConflictResolutionNotification {
+                appid: Some(ctx.appid),
+                chose_local_files: Some(side == Side::Local),
+            },
+        )?;
+    }
     Ok(Outcome::Synced(report))
+}
+
+/// Runs disk work off the async threads. A panic or cancellation becomes
+/// [`Error::Stopped`] rather than taking the caller down.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
+    tokio::task::spawn_blocking(work).await.map_err(|_| Error::Stopped)
 }
 
 /// Carries out `plan`, updating `record` and `report` as each file is done.
@@ -670,24 +747,31 @@ async fn download(ctx: &Ctx<'_>, copy: &Transfer, remote: &Path) -> Result<File,
     for header in &reply.request_headers {
         request = request.header(header.name(), header.value());
     }
-    let response = request.send().await.map_err(http_error)?;
+    let mut response = request.send().await.map_err(http_error)?;
     if !response.status().is_success() {
         return Err(Error::HttpStatus(response.status().as_u16()));
     }
-    if response.content_length().is_some_and(|n| n > MAX_BODY) {
-        return Err(Error::TooLarge(copy.cloud_name.clone()));
+    let too_large = || Error::TooLarge(copy.cloud_name.clone());
+    let announced = response.content_length().unwrap_or(0);
+    if announced > MAX_BODY {
+        return Err(too_large());
     }
-    let body = response.bytes().await.map_err(http_error)?;
+    // Content-Length may be missing or wrong, so the cap holds as the body
+    // arrives, not only against the header.
+    let mut body = Vec::with_capacity(announced as usize);
+    while let Some(chunk) = response.chunk().await.map_err(http_error)? {
+        if (body.len() + chunk.len()) as u64 > MAX_BODY {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
     let data = unpack(&body, reply.file_size(), reply.raw_file_size())?;
     if sha1(&data) != copy.file.sha {
         return Err(Error::BadData("a downloaded file does not match its checksum"));
     }
     let (app_dir, remote) = (ctx.app_dir.to_path_buf(), remote.to_path_buf());
     let (name, time) = (copy.local_name.clone(), copy.file.time);
-    tokio::task::spawn_blocking(move || write_file(&app_dir, &remote, &name, &data, time))
-        .await
-        .expect("cloud write task")
-        .map_err(Error::from)
+    Ok(blocking(move || write_file(&app_dir, &remote, &name, &data, time)).await??)
 }
 
 /// A download's body as the file: unzipped when Steam sent it zipped, which
@@ -736,13 +820,26 @@ fn local_path(remote: &Path, name: &str) -> io::Result<PathBuf> {
 /// Puts `data` in place whole, through `remote-partial/` beside `remote/` as
 /// the shim does, and dates it `time`. Returns the file as recorded.
 fn write_file(app_dir: &Path, remote: &Path, name: &str, data: &[u8], time: u64) -> io::Result<File> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = local_path(remote, name)?;
+    // A rename onto a folder fails with an error that names neither file.
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("the Cloud file {name:?} has the name of a folder in remote/"),
+        ));
+    }
     let partial = app_dir.join("remote-partial");
     fs::create_dir_all(&partial)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = partial.join(format!("{}-download", std::process::id()));
+    // Unique per write, so a file left by a crash is never written through.
+    let tmp = partial.join(format!(
+        "{}-download-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let written = (|| -> io::Result<u64> {
         let mut file = fs::File::create(&tmp)?;
         io::Write::write_all(&mut file, data)?;
@@ -762,11 +859,25 @@ fn write_file(app_dir: &Path, remote: &Path, name: &str, data: &[u8], time: u64)
     })
 }
 
+/// Deletes `name` from `remote/`, then each folder above it that is left
+/// empty, up to but not including `remote/`. A missing file is no error.
 fn delete_local(remote: &Path, name: &str) -> io::Result<()> {
-    match fs::remove_file(local_path(remote, name)?) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
+    let path = local_path(remote, name)?;
+    match fs::remove_file(&path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        _ => {}
     }
+    // The game sees folders through the shim's listing, so an empty one would
+    // look like something the cloud still has. `remove_dir` stops at the
+    // first folder that still holds anything.
+    let mut dir = path.parent();
+    while let Some(d) = dir.filter(|d| *d != remote && d.starts_with(remote)) {
+        if fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+    Ok(())
 }
 
 /// Sends the plan's uploads and cloud deletes as one batch.
@@ -819,12 +930,11 @@ async fn upload_files(
 ) -> Result<(), Error> {
     for copy in &plan.upload {
         let path = local_path(remote, &copy.local_name)?;
-        let (data, time) = tokio::task::spawn_blocking(move || {
+        let (data, time) = blocking(move || {
             let data = fs::read(&path)?;
             Ok::<_, io::Error>((data, mtime(&fs::metadata(&path)?)))
         })
-        .await
-        .expect("cloud read task")?;
+        .await??;
         if data.len() as u64 > MAX_FILE {
             return Err(Error::TooLarge(copy.local_name.clone()));
         }
@@ -956,12 +1066,15 @@ fn block_body(data: &[u8], block: &ClientCloudFileUploadBlockDetails) -> Result<
 /// Another machine's unfinished business with an app's cloud files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingOperation {
+    /// What the machine is doing.
     pub kind: PendingKind,
+    /// The name the machine gave Steam, to show the player.
     pub machine_name: String,
-    /// Unix seconds.
+    /// When Steam last heard of it, in Unix seconds.
     pub updated: u32,
 }
 
+/// What another machine is doing with an app's cloud files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingKind {
     /// The game is running there.
@@ -1320,10 +1433,36 @@ mod tests {
 
         let ignored = full(&[(file("save.sav", "other platform"), Listed::Ignored)]);
         assert!(plan(&base, &by_key(std::slice::from_ref(&old)), &ignored).is_empty());
+        // Uploading would replace the other platform's file for everyone.
         let changed = file("save.sav", "new");
+        let p = plan(&base, &by_key(std::slice::from_ref(&changed)), &ignored);
+        assert_eq!(p, Plan::default());
+        let p = plan(&SyncState::default(), &by_key(std::slice::from_ref(&changed)), &ignored);
+        assert_eq!(p, Plan::default(), "no record either");
+
+        // A listed file of the same key still syncs.
+        let both = full(&[
+            (file("Save.sav", "other platform"), Listed::Ignored),
+            (old.clone(), Listed::Present),
+        ]);
         assert_eq!(
-            plan(&base, &by_key(std::slice::from_ref(&changed)), &ignored).upload,
+            plan(&base, &by_key(std::slice::from_ref(&changed)), &both).upload,
             [transfer("save.sav", "save.sav", &changed)]
+        );
+    }
+
+    #[test]
+    fn files_gone_from_both_sides_leave_the_record() {
+        let old = file("save.sav", "old");
+        let base = record(std::slice::from_ref(&old));
+        let p = plan(&base, &BTreeMap::new(), &full(&[(old.clone(), Listed::Deleted)]));
+        assert!(p.is_empty());
+        assert_eq!(p.forget, ["save.sav"]);
+        assert_eq!(plan(&base, &BTreeMap::new(), &full(&[])).forget, ["save.sav"]);
+        assert!(
+            plan(&SyncState::default(), &BTreeMap::new(), &full(&[]))
+                .forget
+                .is_empty()
         );
     }
 
@@ -1402,8 +1541,20 @@ mod tests {
 
         assert!(write_file(tmp.path(), &remote, "../out", b"x", 0).is_err());
         delete_local(&remote, "Dir/save.sav").unwrap();
-        assert!(!remote.join("Dir/save.sav").exists());
+        assert!(!remote.join("Dir").exists(), "an emptied folder goes too");
+        assert!(remote.exists());
         delete_local(&remote, "Dir/save.sav").unwrap();
+
+        write_file(tmp.path(), &remote, "a/b/one", b"1", 0).unwrap();
+        write_file(tmp.path(), &remote, "a/two", b"2", 0).unwrap();
+        delete_local(&remote, "a/b/one").unwrap();
+        assert!(!remote.join("a/b").exists());
+        assert!(remote.join("a/two").exists(), "a folder with files stays");
+
+        let err = write_file(tmp.path(), &remote, "a", b"x", 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(remote.join("a/two").exists());
+        assert_eq!(fs::read_dir(tmp.path().join("remote-partial")).unwrap().count(), 0);
 
         #[cfg(unix)]
         {
