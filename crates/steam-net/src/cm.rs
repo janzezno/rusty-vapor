@@ -7,6 +7,9 @@ use crate::{Error, Result};
 /// HTTP client used for discovery, re-exported so callers need no direct `reqwest` dependency.
 pub type HttpClient = reqwest::Client;
 
+/// The error [`HttpClient`] requests fail with, re-exported for the same reason.
+pub type HttpError = reqwest::Error;
+
 const DIRECTORY_URL: &str = "https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/";
 
 /// A CM server that accepts WebSocket connections.
