@@ -16,6 +16,8 @@ getrandom = "0.4.3"
 # Shrinks artwork before it is cached: JPEG covers and heroes, PNG logos.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 prost = "0.14.6"
+# Cloud files are named by SHA-1. Already built for steam-content.
+sha1 = "0.11.0"
 steam-auth = { version = "0.1.0", path = "../steam-auth" }
 steam-content = { version = "0.1.0", path = "../steam-content" }
 steam-net = { version = "0.1.0", path = "../steam-net" }
@@ -32,7 +34,6 @@ libc = "0.2.191"
 zbus = "5.19.0"
 
 [dev-dependencies]
-sha1 = "0.11.0"
 tempfile = "3"
 steam-net = { path = "../steam-net" }
 steam-proto = { path = "../steam-proto" }

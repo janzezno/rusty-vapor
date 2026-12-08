@@ -8,6 +8,7 @@ pub mod avatars;
 pub mod cache;
 pub mod chat;
 pub mod client;
+pub mod cloud;
 pub mod compat;
 pub mod depots;
 pub mod dirs;

@@ -5,6 +5,7 @@
 //! - [`manifest`]: a depot version's file list. [`chunk`]: one piece of a file.
 //! - [`install`]: works out what an install or update has to do, and does it.
 //! - [`verify`]: checks installed files against their manifest and plans a repair.
+//! - [`zip`]: unpacks the single-file zip archives Steam sends.
 //!
 //! Nothing here knows about app info (VDF) or the UI: the caller picks the
 //! depots and manifests, this crate brings the files.
@@ -16,7 +17,7 @@ pub mod install;
 pub mod keys;
 pub mod manifest;
 pub mod verify;
-mod zip;
+pub mod zip;
 
 pub use cdn::{CdnClient, CdnServer};
 pub use crypto::DepotKey;
