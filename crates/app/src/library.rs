@@ -314,6 +314,7 @@ impl App {
         RowState {
             install: self.installs.get(&appid),
             game: self.games.get(&appid),
+            syncing: self.cloud_syncing(appid),
             info: &self.launch_info,
             confirming: self.confirm_uninstall == Some(appid),
             hovered: self.hovered == Some((appid, spot)),
@@ -432,6 +433,8 @@ impl App {
 pub(crate) struct RowState<'a> {
     pub(crate) install: Option<&'a InstallState>,
     pub(crate) game: Option<&'a GameState>,
+    /// Its Steam Cloud files are syncing, so it can't start now.
+    pub(crate) syncing: bool,
     pub(crate) info: &'a LaunchInfo,
     /// The row asks "Uninstall?".
     pub(crate) confirming: bool,
@@ -661,6 +664,7 @@ fn game_controls<'a>(
     }
 
     match play_option(app, platform, state.info) {
+        Some(_) if state.syncing => r = r.push(note("Syncing saves…")),
         Some(option) => {
             r = r.push(
                 small(icon_label(icons::PLAY, "Play", 13), Message::Launch(id, option.clone())).style(theme::primary),

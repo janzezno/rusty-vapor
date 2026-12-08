@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   game pages, is now the download speed from the servers. It was the speed
   files were written to disk, which runs higher because downloads are
   compressed.
+- Saves made through Steam Cloud's API are synced with Steam Cloud while
+  you're signed in: before a game starts, so it gets saves made on other
+  computers, and after it exits. When the saves changed both here and in the
+  cloud, a dialog shows both copies and asks which to keep. When a sync
+  fails, it offers to try again or play anyway. Games started offline sync
+  next time.
 
 ### Fixed
 
@@ -48,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Games that save through Steam Cloud's API (`ISteamRemoteStorage`) can save
   and load again under `libsteamclient.so`. Their files are kept in
   `userdata/<account>/<app>/remote/` in rusty-vapor's data folder, as the
-  official client keeps them, but aren't synced with Steam Cloud yet.
+  official client keeps them.
 
 ## [0.1.0] - 2026-12-07
 

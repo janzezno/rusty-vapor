@@ -49,9 +49,11 @@ signed in and kept for offline starts. Achievements and stats work while
 signed in: games read them, and what they unlock or change is kept on Steam;
 an unlocked achievement shows as a desktop notification.
 The game page shows the signed-in player's achievement progress and can refresh it.
-Games that save through Steam Cloud's API keep their saves on this machine.
-Not there yet: stats while offline, leaderboards, auth tickets (needed by most
-online multiplayer) and syncing saves with Steam Cloud. Each game gets the stand-in through a private view of `~/.steam`,
+Games that save through Steam Cloud's API have their saves synced with Steam
+Cloud before they start and after they exit, and you're asked which copy to
+keep when both changed. Not there yet: stats while offline, leaderboards, auth
+tickets (needed by most online multiplayer) and Auto-Cloud saves (games that
+keep their own save files). Each game gets the stand-in through a private view of `~/.steam`,
 which needs unprivileged user namespaces (allowed on Arch and Fedora, restricted
 by default on Ubuntu 24.04). Where it can't be used, Steamworks games are marked
 "May need Steam" and need the official client running.

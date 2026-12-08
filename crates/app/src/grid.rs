@@ -582,6 +582,7 @@ fn action<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
                 .width(Fill)
                 .into(),
             Some(GameState::Stopping) => note("Stopping…").into(),
+            _ if state.syncing => note("Syncing saves…").into(),
             _ => {
                 let platform = if *windows_build {
                     Platform::Windows
