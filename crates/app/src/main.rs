@@ -26,6 +26,7 @@ use iced::widget::{column, container, operation, qr_code, row, scrollable, text}
 use iced::{Element, Fill, Size, Subscription, Task};
 use shell::{Account, DownloadSummary, Page};
 use steam_core::art::{ArtIndex, ArtKind};
+use steam_core::client::Secret;
 use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::{InstallState, VerifyResult};
@@ -298,7 +299,7 @@ impl App {
                     let command = Command::LoginWithPassword {
                         account: self.account.trim().to_owned(),
                         // Taken out of the state so the password is not kept around.
-                        password: std::mem::take(&mut self.password),
+                        password: Secret::new(std::mem::take(&mut self.password)),
                     };
                     self.send(command);
                 }
@@ -306,7 +307,7 @@ impl App {
             Message::UseQr => self.send(Command::LoginWithQr),
             Message::SubmitCode => {
                 if !self.code.trim().is_empty() {
-                    let command = Command::SubmitCode(std::mem::take(&mut self.code));
+                    let command = Command::SubmitCode(Secret::new(std::mem::take(&mut self.code)));
                     self.send(command);
                 }
             }

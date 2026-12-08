@@ -14,12 +14,21 @@ const USER: &str = "last-login";
 /// saved under it to [`SERVICE`]; [`clear`] removes it too.
 const OLD_SERVICE: &str = "amazing-steam";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The login kept in the keyring. Its `Debug` shows only the account name.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SavedLogin {
     pub account_name: String,
     pub refresh_token: String,
     #[serde(default)]
     pub guard_data: Option<String>,
+}
+
+impl std::fmt::Debug for SavedLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedLogin")
+            .field("account_name", &self.account_name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SavedLogin {
@@ -122,5 +131,20 @@ mod tests {
         assert_eq!(login(&token).steamid(), Some(76561197960287930));
         assert_eq!(login("not a token").steamid(), None);
         assert_eq!(login(&format!("x.{}.y", b64(r#"{"sub":"abc"}"#))).steamid(), None);
+    }
+
+    #[test]
+    fn debug_hides_tokens() {
+        let tokens = Tokens {
+            account_name: "player".into(),
+            refresh_token: "refresh-secret".into(),
+            access_token: "access-secret".into(),
+            guard_data: Some("guard-secret".into()),
+        };
+        let saved = SavedLogin::from(&tokens);
+        for shown in [format!("{tokens:?}"), format!("{saved:?}")] {
+            assert!(shown.contains("player"), "{shown}");
+            assert!(!shown.contains("secret"), "{shown}");
+        }
     }
 }

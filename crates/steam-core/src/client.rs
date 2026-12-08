@@ -37,15 +37,38 @@ use crate::library::{self, OwnedApp};
 use crate::social::Social;
 use crate::stats;
 
+/// Text the player typed that must stay out of logs: a password or a Steam
+/// Guard code. Its `Debug` shows only that it is hidden.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// Wraps `text` as typed.
+    pub fn new(text: impl Into<String>) -> Self {
+        Secret(text.into())
+    }
+
+    /// The text itself, for sending it to Steam.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<hidden>)")
+    }
+}
+
 /// What the UI asks the client to do.
 #[derive(Debug, Clone)]
 pub enum Command {
     LoginWithPassword {
         account: String,
-        password: String,
+        password: Secret,
     },
     LoginWithQr,
-    SubmitCode(String),
+    SubmitCode(Secret),
     /// Abandon the login in progress and show the login form again.
     CancelLogin,
     Logout,
@@ -414,7 +437,9 @@ impl Client {
             self.tell(Update::NeedLogin { error: error.take() });
             let command = self.commands.recv().await?;
             let result = match command {
-                Command::LoginWithPassword { account, password } => self.password_login(&account, &password).await,
+                Command::LoginWithPassword { account, password } => {
+                    self.password_login(&account, password.expose()).await
+                }
                 Command::LoginWithQr => self.qr_login().await,
                 Command::WindowFocused(focused) => {
                     self.social.set_focused(focused, None);
@@ -511,7 +536,7 @@ impl Client {
                     Some(Command::SubmitCode(text)) => {
                         if let Some((kind, _)) = code {
                             self.tell(Update::Busy("Checking code…".into()));
-                            let update = match session.submit_code(&text, kind).await {
+                            let update = match session.submit_code(text.expose(), kind).await {
                                 // Tokens arrive on the next poll.
                                 Ok(()) => Update::Busy("Signing in…".into()),
                                 Err(err) => ask_for_code(Some(describe(&err))),
@@ -1080,4 +1105,24 @@ fn device_name() -> String {
         .map(|h| h.trim().to_owned())
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "rusty-vapor".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_hides_what_the_player_typed() {
+        let commands = [
+            Command::LoginWithPassword {
+                account: "player".into(),
+                password: Secret::new("hunter2"),
+            },
+            Command::SubmitCode(Secret::new("H4X0R")),
+        ];
+        for command in commands {
+            let shown = format!("{command:?}");
+            assert!(!shown.contains("hunter2") && !shown.contains("H4X0R"), "{shown}");
+        }
+    }
 }

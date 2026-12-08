@@ -74,8 +74,8 @@ impl Confirmation {
     }
 }
 
-/// What a finished login produces.
-#[derive(Debug, Clone)]
+/// What a finished login produces. Its `Debug` shows only the account name.
+#[derive(Clone)]
 pub struct Tokens {
     pub account_name: String,
     /// Long-lived (months). Used for `ClientLogon`; store it securely.
@@ -85,6 +85,14 @@ pub struct Tokens {
     /// Remembers this machine for email Steam Guard. Pass it to the next
     /// [`AuthSession::with_credentials`] to skip the email code.
     pub guard_data: Option<String>,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens")
+            .field("account_name", &self.account_name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A login in progress.
