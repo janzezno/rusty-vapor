@@ -19,7 +19,11 @@ const FIELD_WIDTH: f32 = 280.0;
 
 /// What the open dialog holds while it is up.
 pub(crate) struct PropertiesState {
+    /// The game the dialog is for.
     pub(crate) appid: u32,
+    /// Where the game is installed, read with its size so the view does no
+    /// disk work; `None` until it is installed.
+    folder: Option<String>,
     /// The launch options as typed.
     line: String,
     /// Why `line` can't be saved yet.
@@ -33,7 +37,6 @@ fn field_id() -> iced::widget::Id {
 impl App {
     /// Opens the dialog for `appid`, with the cursor in the launch options.
     pub(crate) fn open_properties(&mut self, appid: u32) -> Task<Message> {
-        self.remember_size(appid);
         self.confirm_uninstall = None;
         self.browse_error = None;
         let line = self
@@ -44,12 +47,15 @@ impl App {
             .unwrap_or_default();
         self.properties = Some(PropertiesState {
             appid,
+            folder: None,
             line,
             error: None,
         });
+        self.remember_size(appid);
         iced::widget::operation::focus(field_id())
     }
 
+    /// Takes what was typed in the launch options field.
     pub(crate) fn edit_properties_line(&mut self, line: String) {
         if let Some(state) = &mut self.properties {
             state.line = line;
@@ -76,19 +82,32 @@ impl App {
         true
     }
 
-    /// Closes the dialog, unless what was typed can't be kept.
+    /// Closes the dialog. Launch options that read are kept; ones that
+    /// don't are dropped, so there is always a way out.
     pub(crate) fn close_properties(&mut self) {
+        self.save_properties_line();
+        self.properties = None;
+    }
+
+    /// Keeps the launch options and closes the dialog, or says why they
+    /// can't be kept and stays open.
+    pub(crate) fn submit_properties(&mut self) {
         if self.save_properties_line() {
             self.properties = None;
         }
     }
 
-    /// Reads the size and folder of `appid`'s install; one small file.
+    /// Reads how much room `appid` takes, or forgets it if it isn't
+    /// installed; one small file. Also reads its folder when the dialog is
+    /// open on it, so an install that finishes under the dialog shows there.
     pub(crate) fn remember_size(&mut self, appid: u32) {
         match installed_size(appid) {
             Some(size) => self.sizes.insert(appid, size),
             None => self.sizes.remove(&appid),
         };
+        if let Some(state) = self.properties.as_mut().filter(|s| s.appid == appid) {
+            state.folder = install_folder(appid).ok().map(|f| f.display().to_string());
+        }
     }
 
     /// The dialog, to lay over the page.
@@ -180,20 +199,19 @@ impl App {
         }
 
         if installed || matches!(install, Some(InstallState::Paused(_) | InstallState::Failed(_))) {
-            body = body.push(self.files_section(id, installed, running));
+            body = body.push(self.files_section(state, installed, running));
         }
 
         container(body).padding(24).width(560).style(theme::card).into()
     }
 
     /// Size, folder, and the buttons that act on the files.
-    fn files_section(&self, id: u32, installed: bool, running: bool) -> Element<'_, Message> {
+    fn files_section<'a>(&'a self, state: &'a PropertiesState, installed: bool, running: bool) -> Element<'a, Message> {
+        let id = state.appid;
         let mut items = column![caps("Installed files")].spacing(10);
         if installed {
             let size = self.sizes.get(&id).map_or_else(|| "—".to_owned(), |&b| human_size(b));
-            let folder = install_folder(id)
-                .map(|f| f.display().to_string())
-                .unwrap_or_else(|_| "—".into());
+            let folder = state.folder.as_deref().unwrap_or("—");
             items = items.push(setting("Size", text(size).size(theme::META)));
             items = items.push(setting(
                 "Folder",
@@ -262,7 +280,7 @@ impl App {
         })
     }
 
-    /// One line for the game page: what the dialog would change.
+    /// One line for the game page saying what the dialog has set.
     pub(crate) fn properties_summary(&self, id: u32) -> String {
         let mut parts = Vec::new();
         if self.launch_info.launch_lines.get(&id).is_some_and(|l| !l.is_blank()) {

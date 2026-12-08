@@ -375,9 +375,7 @@ impl App {
             Message::OpenProperties(appid) => return self.open_properties(appid),
             Message::CloseProperties => self.close_properties(),
             Message::PropertiesLine(line) => self.edit_properties_line(line),
-            Message::SaveProperties => {
-                self.save_properties_line();
-            }
+            Message::SaveProperties => self.submit_properties(),
             Message::SetStartOption(appid, option) => self.send(Command::SetStartOption { appid, option }),
             Message::SetCompatTool(appid, tool) => self.send(Command::SetCompatTool {
                 appid,
@@ -541,6 +539,9 @@ impl App {
                     // downloads instead.
                     self.finished.retain(|id| *id != appid);
                 }
+                if matches!(result, VerifyResult::Done { .. }) {
+                    self.remember_size(appid);
+                }
                 self.verified.insert(appid, result);
             }
             Update::Installs(installs) => {
@@ -549,6 +550,7 @@ impl App {
                     if was_busy && matches!(state, InstallState::Installed { .. }) {
                         self.finished.retain(|id| id != appid);
                         self.finished.push(*appid);
+                        self.remember_size(*appid);
                     }
                 }
                 let banner = downloads::next_banner(self.download_banner, &installs);
@@ -561,6 +563,9 @@ impl App {
                 // A check's result holds only until the app is queued,
                 // updated or uninstalled.
                 self.verified
+                    .retain(|appid, _| matches!(installs.get(appid), Some(InstallState::Installed { .. })));
+                // An uninstalled game has no size to show; a reinstall reads it again.
+                self.sizes
                     .retain(|appid, _| matches!(installs.get(appid), Some(InstallState::Installed { .. })));
                 self.installs = installs;
                 if self.page == Page::Downloads {
@@ -642,10 +647,17 @@ impl App {
         } else {
             Subscription::none()
         };
+        // Only while the dialog is up, so Esc costs nothing otherwise.
+        let escape = if self.properties.is_some() {
+            iced::event::listen_with(escape_pressed)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
             Subscription::run(client_worker),
             iced::event::listen_with(window_event),
             sampler,
+            escape,
         ])
     }
 
@@ -809,15 +821,24 @@ impl App {
 /// its size when it changes.
 fn window_event(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
     match event {
-        // Esc closes the Properties dialog; anywhere else it does nothing.
-        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
-            ..
-        }) => Some(Message::CloseProperties),
         iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused(true)),
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowFocused(false)),
         iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowResized(size.width)),
         iced::Event::Window(iced::window::Event::Opened { size, .. }) => Some(Message::WindowResized(size.width)),
+        _ => None,
+    }
+}
+
+/// Esc, which closes the Properties dialog.
+fn escape_pressed(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
+    match event {
+        // Captured or not: the launch options field, focused when the dialog
+        // opens, captures Esc to drop focus, and waiting for an ignored one
+        // would take a second press. Nothing else in the dialog uses Esc.
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            ..
+        }) => Some(Message::CloseProperties),
         _ => None,
     }
 }
