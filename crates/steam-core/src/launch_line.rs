@@ -68,7 +68,8 @@ pub struct Custom {
     /// Variables to set, in the order written.
     pub env: Vec<(String, OsString)>,
     /// A program and its arguments that start the game's command: the words
-    /// before `%command%` after the variables.
+    /// before `%command%` after the variables. A relative program path is
+    /// found from the game's working folder, as in Steam.
     pub prefix: Vec<OsString>,
     /// Arguments added after the game's own.
     pub suffix: Vec<OsString>,
@@ -178,6 +179,19 @@ impl Word {
         self.first_special.get_or_insert(self.text.len());
     }
 
+    /// Whether the word so far is `NAME=` or `NAME=…:` with a plain name, so a
+    /// `~` next starts a home folder.
+    fn bare_assignment_prefix(&self) -> bool {
+        let Some((name, _)) = self.text.split_once('=') else {
+            return false;
+        };
+        self.text.ends_with(['=', ':'])
+            && !name.is_empty()
+            && name.chars().next().is_some_and(is_name_start)
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && self.name_bare(name.len())
+    }
+
     /// Whether the first `len` bytes are plain, unquoted characters.
     fn name_bare(&self, len: usize) -> bool {
         self.first_special.is_none_or(|at| at > len)
@@ -194,8 +208,10 @@ fn is_name_start(c: char) -> bool {
 }
 
 /// What follows a `$` already read at `at`: `NAME` or `{NAME}` become the
-/// variable's value (empty if unset); any other `$` stays as it is. `$(` and
-/// the forms of `${` that do more than name a variable are refused.
+/// variable's value (empty if unset); a `$` before anything else (white
+/// space, a quote, the end) stays as it is. `$(`, special parameters such as
+/// `$?` and `$1`, and the forms of `${` that do more than name a variable are
+/// refused.
 fn dollar(chars: &mut Chars<'_>, at: usize, lookup: Lookup<'_>) -> Result<String, ParseError> {
     let mut name = String::new();
     match chars.peek().map(|&(_, c)| c) {
@@ -222,6 +238,8 @@ fn dollar(chars: &mut Chars<'_>, at: usize, lookup: Lookup<'_>) -> Result<String
                 chars.next();
             }
         }
+        // `$?`, `$$`, `$1`, `$@` and the like would need a shell to mean anything.
+        Some(c) if c.is_ascii_digit() || "?$@*#!-".contains(c) => return Err(ParseError::Unsupported { at }),
         _ => return Ok("$".to_owned()),
     }
     Ok(lookup(&name).unwrap_or_default())
@@ -286,12 +304,22 @@ fn split(input: &str, lookup: Lookup<'_>) -> Result<Vec<Word>, ParseError> {
             },
             '$' => {
                 let value = dollar(&mut chars, at, lookup)?;
-                let word = current.get_or_insert_with(new_word);
-                word.mark();
-                word.text.push_str(&value);
+                // As in a shell, an unquoted variable that is unset or empty
+                // is no word at all; only a quoted one leaves an empty word.
+                if !value.is_empty() || current.is_some() {
+                    let word = current.get_or_insert_with(new_word);
+                    word.mark();
+                    word.text.push_str(&value);
+                }
             }
             '`' => return Err(ParseError::Unsupported { at }),
-            '~' if current.is_none() && chars.peek().is_none_or(|&(_, n)| n == '/' || n.is_whitespace()) => {
+            // At the start of a word, and as in a shell after the `=` or a `:`
+            // of an assignment (`PATH=$PATH:~/bin`).
+            '~' if chars
+                .peek()
+                .is_none_or(|&(_, n)| n == '/' || n == ':' || n.is_whitespace())
+                && current.as_ref().is_none_or(|w| w.bare_assignment_prefix()) =>
+            {
                 let word = current.get_or_insert_with(new_word);
                 word.mark();
                 match lookup("HOME") {
@@ -440,6 +468,35 @@ mod tests {
         assert_eq!(c.suffix, os(&["a b", "$HOME", "$HOME", "-", "$", "5$"]));
         // `~` only starts a word, and `~user` is left alone.
         assert_eq!(with_env("a~ ~me %command%").unwrap().prefix, os(&["a~", "~me"]));
+    }
+
+    #[test]
+    fn an_unset_variable_is_no_word_unless_quoted() {
+        let c = with_env(r#"$NOPE %command% $NOPE -x "$NOPE" '' A=$NOPE"#).unwrap();
+        assert!(c.prefix.is_empty());
+        assert_eq!(c.suffix, os(&["-x", "", "", "A="]));
+        // Next to other text it still counts.
+        assert_eq!(with_env("a$NOPE %command%").unwrap().prefix, os(&["a"]));
+    }
+
+    #[test]
+    fn home_is_expanded_in_assignments_too() {
+        let c = with_env("PATH=$HOME/bin:~/bin FOO=~/lib BAR=a~ wrap %command%").unwrap();
+        assert_eq!(
+            c.env,
+            vec![
+                ("PATH".to_owned(), OsString::from("/home/me/bin:/home/me/bin")),
+                ("FOO".to_owned(), OsString::from("/home/me/lib")),
+                ("BAR".to_owned(), OsString::from("a~")),
+            ]
+        );
+    }
+
+    #[test]
+    fn special_parameters_are_refused() {
+        for line in ["$? %command%", "x $$", "$1", "$@", "$# %command%", "\"$!\""] {
+            assert!(matches!(with_env(line), Err(ParseError::Unsupported { .. })), "{line}");
+        }
     }
 
     #[test]

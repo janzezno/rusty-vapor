@@ -60,6 +60,19 @@ impl From<&LaunchOption> for StartOption {
     }
 }
 
+/// Moves a `games.vdf` that can't be read to `games.vdf.bad`, so the next save
+/// doesn't replace what the player typed with an empty file.
+fn keep_unreadable(path: &Path) {
+    let mut bad = path.as_os_str().to_owned();
+    bad.push(".bad");
+    match std::fs::rename(path, &bad) {
+        Ok(()) => tracing::warn!(path = %path.display(), "unreadable game settings, kept as games.vdf.bad"),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), %err, "unreadable game settings, and they could not be kept")
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Entry {
     tool: Option<String>,
@@ -102,9 +115,15 @@ impl GameSettings {
     fn load_from(dir: &Path) -> Self {
         let path = dir.join(FILE_NAME);
         match std::fs::read_to_string(&path) {
-            Ok(text) => return Self::parse(&text, &path),
+            Ok(text) => {
+                return Self::parse(&text).unwrap_or_else(|| {
+                    keep_unreadable(&path);
+                    Self::default()
+                });
+            }
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
                 tracing::warn!(path = %path.display(), %err, "could not read the game settings");
+                keep_unreadable(&path);
                 return Self::default();
             }
             Err(_) => {}
@@ -137,11 +156,9 @@ impl GameSettings {
         migrated
     }
 
-    fn parse(text: &str, path: &Path) -> Self {
-        let Ok((_, root)) = vdf::parse_text(text) else {
-            tracing::warn!(path = %path.display(), "unreadable game settings");
-            return Self::default();
-        };
+    /// `None` if `text` isn't KeyValues.
+    fn parse(text: &str) -> Option<Self> {
+        let (_, root) = vdf::parse_text(text).ok()?;
         let text_of = |node: &Vdf, key: &str| node.get(key).and_then(Vdf::as_str).map(str::to_owned);
         let by_app = root
             .entries()
@@ -163,7 +180,7 @@ impl GameSettings {
                 (!entry.is_empty()).then_some((id.parse().ok()?, entry))
             })
             .collect();
-        GameSettings { by_app }
+        Some(GameSettings { by_app })
     }
 
     fn save_to(&self, path: &Path) -> io::Result<()> {
@@ -382,7 +399,16 @@ mod tests {
     fn unreadable_file_means_no_settings() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("games.vdf"), "\"GameSettings\" {").unwrap();
-        assert_eq!(GameSettings::load_from(tmp.path()), GameSettings::default());
+        let mut loaded = GameSettings::load_from(tmp.path());
+        assert_eq!(loaded, GameSettings::default());
+        // The damaged file is kept, and saving doesn't touch it.
+        loaded.set_tool(10, Some("P".into()));
+        loaded.save_to(&tmp.path().join("games.vdf")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("games.vdf.bad")).unwrap(),
+            "\"GameSettings\" {"
+        );
+        assert_eq!(GameSettings::load_from(tmp.path()).tool(10), Some("P"));
     }
 
     #[cfg(unix)]
