@@ -3,8 +3,8 @@
 //! Games write their Cloud files through the shim's `ISteamRemoteStorage`
 //! into `<userdata>/<account id>/<appid>/remote/`. [`sync`] compares that
 //! folder with the cloud's file list and moves what changed, in either
-//! direction. rusty-vapor runs it before a game starts and after it exits,
-//! never while it runs.
+//! direction. Call it before a game starts and after it exits, never while
+//! it runs: a file the game writes during a sync may be read half-written.
 //!
 //! What was last the same on both sides is kept in `cloud.vdf` next to
 //! `remote/`: the cloud's change number and each file's SHA-1. A file that
@@ -120,6 +120,9 @@ pub struct File {
     pub size: u64,
     /// Unix seconds: the cloud's timestamp, or the local file's modification time.
     pub time: u64,
+    /// The `ERemoteStoragePlatform` bits the cloud syncs the file to. A local
+    /// file has the bits of the cloud entry it matches, else all.
+    pub platforms: u32,
 }
 
 /// What was last the same on both sides: the content of [`STATE_FILE`].
@@ -127,6 +130,11 @@ pub struct File {
 pub struct SyncState {
     /// The cloud's change number the record is complete up to. 0 means never synced.
     pub change_number: u64,
+    /// Unix seconds when the sync that saved the record began, before it
+    /// looked at any file. A file whose modification time is this second or
+    /// later may have been rewritten after it was read without its time
+    /// changing, so [`scan`] reads it again. 0 trusts no entry.
+    pub started: u64,
     /// By [`key`]. `time` is the local file's modification time when it was
     /// recorded, so an unchanged file need not be hashed again.
     pub files: BTreeMap<String, File>,
@@ -161,6 +169,9 @@ impl SyncState {
                     sha: from_hex(node.get("sha")?.as_str()?)?,
                     size: number(node, "size")?,
                     time: number(node, "time")?,
+                    platforms: number(node, "platforms")
+                        .and_then(|p| u32::try_from(p).ok())
+                        .unwrap_or(PLATFORM_ALL),
                     name,
                 };
                 Some((key(&file.name)?, file))
@@ -168,6 +179,7 @@ impl SyncState {
             .collect();
         SyncState {
             change_number: number(&root, "change_number").unwrap_or(0),
+            started: number(&root, "started").unwrap_or(0),
             files,
         }
     }
@@ -190,12 +202,14 @@ impl SyncState {
                     ("sha".to_owned(), Vdf::Str(to_hex(&f.sha))),
                     ("size".to_owned(), Vdf::Str(f.size.to_string())),
                     ("time".to_owned(), Vdf::Str(f.time.to_string())),
+                    ("platforms".to_owned(), Vdf::Str(f.platforms.to_string())),
                 ];
                 (i.to_string(), Vdf::Map(entry))
             })
             .collect();
         let root = Vdf::Map(vec![
             ("change_number".to_owned(), Vdf::Str(self.change_number.to_string())),
+            ("started".to_owned(), Vdf::Str(self.started.to_string())),
             ("files".to_owned(), Vdf::Map(files)),
         ]);
         let tmp = path.with_extension("tmp");
@@ -256,6 +270,7 @@ impl Changelist {
                     sha: f.sha_file().try_into().unwrap_or_default(),
                     size: u64::from(f.raw_file_size()),
                     time: f.time_stamp(),
+                    platforms,
                     name,
                 };
                 (file, listed)
@@ -413,9 +428,13 @@ pub fn plan(record: &SyncState, local: &BTreeMap<String, File>, changes: &Change
     let keys: BTreeSet<&String> = local.keys().chain(cloud.keys()).chain(record.files.keys()).collect();
     let mut plan = Plan::default();
     for k in keys.into_iter().filter(|k| !ignored.contains(*k)) {
-        let l = local.get(k);
         let c = cloud.get(k).and_then(Option::as_ref);
         let b = record.files.get(k);
+        // An upload sets the platforms the cloud syncs the file to, so it
+        // keeps the ones the cloud has, not all of them.
+        let platforms = c.or(b).map_or(PLATFORM_ALL, |f| f.platforms);
+        let l = local.get(k).map(|f| File { platforms, ..f.clone() });
+        let l = l.as_ref();
         let (local_name, cloud_name) = names(l, c, b);
         if same(l, c) {
             match l {
@@ -466,8 +485,9 @@ fn names(local: Option<&File>, cloud: Option<&File>, record: Option<&File>) -> (
 }
 
 /// The files in `remote/`, by [`key`]. A file whose size and modification
-/// time match the record keeps the record's SHA-1 instead of being read.
-/// Symlinks and names that aren't UTF-8 are skipped: the shim makes neither.
+/// time match the record, with that time before [`SyncState::started`],
+/// keeps the record's SHA-1 instead of being read. Symlinks and names that
+/// aren't UTF-8 are skipped: the shim makes neither.
 ///
 /// # Errors
 /// When a file can't be read; a missing folder is no files.
@@ -495,11 +515,21 @@ pub fn scan(remote: &Path, record: &SyncState) -> io::Result<BTreeMap<String, Fi
             let Some(k) = key(&name) else { continue };
             let meta = entry.metadata()?;
             let time = mtime(&meta);
+            // Times are whole seconds: a same-size rewrite in the second the
+            // file was last read would look unchanged, so those are read again.
             let file = match record.files.get(&k) {
-                Some(known) if known.size == meta.len() && known.time == time => File { name, ..known.clone() },
+                Some(known) if known.size == meta.len() && known.time == time && time < record.started => {
+                    File { name, ..known.clone() }
+                }
                 _ => {
                     let (sha, size) = hash_file(&entry.path())?;
-                    File { name, sha, size, time }
+                    File {
+                        name,
+                        sha,
+                        size,
+                        time,
+                        platforms: PLATFORM_ALL,
+                    }
                 }
             };
             out.insert(k, file);
@@ -613,8 +643,14 @@ pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error>
     let (mut record, local) = {
         let (state_path, remote) = (state_path.clone(), remote.clone());
         blocking(move || {
-            let record = SyncState::load_from(&state_path);
+            let mut record = SyncState::load_from(&state_path);
+            // Taken before the scan, so a file rewritten after being read has
+            // a time no earlier than this.
+            let started = std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
             let local = scan(&remote, &record)?;
+            record.started = started;
             Ok::<_, io::Error>((record, local))
         })
         .await??
@@ -681,7 +717,9 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     tokio::task::spawn_blocking(work).await.map_err(|_| Error::Stopped)
 }
 
-/// Carries out `plan`, updating `record` and `report` as each file is done.
+/// Carries out `plan`, updating `record` and `report` as each download or
+/// local delete is done, and for the uploads and cloud deletes once their
+/// batch is complete.
 async fn apply(
     ctx: &Ctx<'_>,
     plan: &Plan,
@@ -771,7 +809,11 @@ async fn download(ctx: &Ctx<'_>, copy: &Transfer, remote: &Path) -> Result<File,
     }
     let (app_dir, remote) = (ctx.app_dir.to_path_buf(), remote.to_path_buf());
     let (name, time) = (copy.local_name.clone(), copy.file.time);
-    Ok(blocking(move || write_file(&app_dir, &remote, &name, &data, time)).await??)
+    let written = blocking(move || write_file(&app_dir, &remote, &name, &data, time)).await??;
+    Ok(File {
+        platforms: copy.file.platforms,
+        ..written
+    })
 }
 
 /// A download's body as the file: unzipped when Steam sent it zipped, which
@@ -818,7 +860,8 @@ fn local_path(remote: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 /// Puts `data` in place whole, through `remote-partial/` beside `remote/` as
-/// the shim does, and dates it `time`. Returns the file as recorded.
+/// the shim does, and dates it `time`. Returns the file as recorded, for
+/// all platforms.
 fn write_file(app_dir: &Path, remote: &Path, name: &str, data: &[u8], time: u64) -> io::Result<File> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = local_path(remote, name)?;
@@ -856,6 +899,7 @@ fn write_file(app_dir: &Path, remote: &Path, name: &str, data: &[u8], time: u64)
         sha: sha1(data),
         size: data.len() as u64,
         time: written?,
+        platforms: PLATFORM_ALL,
     })
 }
 
@@ -903,7 +947,7 @@ async fn upload(
         )
         .await?;
     let batch_id = batch.batch_id();
-    let result = upload_files(ctx, plan, remote, batch_id, record, report).await;
+    let result = upload_files(ctx, plan, remote, batch_id).await;
     let finished: Result<CCloudCompleteAppUploadBatchResponse, _> = ctx
         .conn
         .call_service(
@@ -915,19 +959,35 @@ async fn upload(
             },
         )
         .await;
-    result?;
+    let done = result?;
     finished?;
+    // Only now: a delta list leaves out files whose change never landed, so
+    // recording one early would make the next sync think it went through.
+    for (k, file) in done {
+        match file {
+            Some(file) => {
+                record.files.insert(k, file);
+                report.uploaded += 1;
+            }
+            None => {
+                record.files.remove(&k);
+                report.deleted_cloud += 1;
+            }
+        }
+    }
     Ok(())
 }
 
+/// Sends the batch's files and deletes. Returns each key with what the cloud
+/// now has for it, `None` for a deleted file, to record once the batch is
+/// complete.
 async fn upload_files(
     ctx: &Ctx<'_>,
     plan: &Plan,
     remote: &Path,
     batch_id: u64,
-    record: &mut SyncState,
-    report: &mut Report,
-) -> Result<(), Error> {
+) -> Result<Vec<(String, Option<File>)>, Error> {
+    let mut done = Vec::with_capacity(plan.upload.len() + plan.delete_cloud.len());
     for copy in &plan.upload {
         let path = local_path(remote, &copy.local_name)?;
         let (data, time) = blocking(move || {
@@ -944,12 +1004,10 @@ async fn upload_files(
             sha: sha1(&data),
             size: data.len() as u64,
             time,
+            platforms: copy.file.platforms,
         };
         upload_file(ctx, &copy.cloud_name, &file, &data, batch_id).await?;
-        record
-            .files
-            .insert(key(&file.name).expect("names in a plan have keys"), file);
-        report.uploaded += 1;
+        done.push((key(&file.name).expect("names in a plan have keys"), Some(file)));
     }
     for name in &plan.delete_cloud {
         let _: CCloudClientDeleteFileResponse = ctx
@@ -964,10 +1022,9 @@ async fn upload_files(
                 },
             )
             .await?;
-        record.files.remove(&key(name).expect("names in a plan have keys"));
-        report.deleted_cloud += 1;
+        done.push((key(name).expect("names in a plan have keys"), None));
     }
-    Ok(())
+    Ok(done)
 }
 
 async fn upload_file(ctx: &Ctx<'_>, cloud_name: &str, file: &File, data: &[u8], batch_id: u64) -> Result<(), Error> {
@@ -983,7 +1040,7 @@ async fn upload_file(ctx: &Ctx<'_>, cloud_name: &str, file: &File, data: &[u8], 
                 file_sha: Some(file.sha.to_vec()),
                 time_stamp: Some(file.time),
                 filename: Some(cloud_name.to_owned()),
-                platforms_to_sync: Some(PLATFORM_ALL),
+                platforms_to_sync: Some(file.platforms),
                 cell_id: Some(ctx.cell_id),
                 can_encrypt: Some(false),
                 upload_batch_id: Some(batch_id),
@@ -1184,6 +1241,7 @@ mod tests {
             sha: sha1(content.as_bytes()),
             size: content.len() as u64,
             time: 100,
+            platforms: PLATFORM_ALL,
         }
     }
 
@@ -1194,6 +1252,7 @@ mod tests {
     fn record(files: &[File]) -> SyncState {
         SyncState {
             change_number: 5,
+            started: 200,
             files: by_key(files),
         }
     }
@@ -1229,7 +1288,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("440").join(STATE_FILE);
         assert_eq!(SyncState::load_from(&path), SyncState::default());
-        let state = record(&[file("a \"quoted\" name.sav", "a"), file("dir\\b.sav", "b")]);
+        let linux_only = File {
+            platforms: Platform::Linux.bit(),
+            ..file("dir\\b.sav", "b")
+        };
+        let state = record(&[file("a \"quoted\" name.sav", "a"), linux_only]);
         state.save_to(&path).unwrap();
         assert!(!path.with_extension("tmp").exists());
         assert_eq!(SyncState::load_from(&path), state);
@@ -1311,6 +1374,11 @@ mod tests {
                 ("forgot.sav", Listed::Ignored),
                 ("../evil", Listed::Ignored),
             ]
+        );
+        let platforms: Vec<_> = list.files.iter().map(|(f, _)| f.platforms).collect();
+        assert_eq!(
+            platforms[..5],
+            [PLATFORM_ALL, PLATFORM_ALL, PLATFORM_ALL, 1, PLATFORM_ALL]
         );
         assert_eq!(list.files[0].0.sha, sha1(b"plain.sav"));
         assert_eq!((list.files[0].0.size, list.files[0].0.time), (12, 1_700_000_000));
@@ -1479,6 +1547,38 @@ mod tests {
         assert_eq!(p.download, [transfer("save.sav", "Save.SAV", &new)]);
     }
 
+    #[test]
+    fn uploads_keep_the_clouds_platforms() {
+        let both = Platform::Linux.bit() | Platform::Windows.bit();
+        let old = File {
+            platforms: both,
+            ..file("save.sav", "old")
+        };
+        let new = file("save.sav", "new");
+        let wanted = File {
+            platforms: both,
+            ..new.clone()
+        };
+        let base = record(std::slice::from_ref(&old));
+        let local = by_key(std::slice::from_ref(&new));
+
+        let listed = plan(&base, &local, &full(&[(old.clone(), Listed::Present)]));
+        assert_eq!(listed.upload, [transfer("save.sav", "save.sav", &wanted)]);
+        // A delta list leaves the file out: the record's bits are used.
+        let delta = Changelist {
+            change_number: 9,
+            delta: true,
+            files: vec![],
+        };
+        assert_eq!(
+            plan(&base, &local, &delta).upload,
+            [transfer("save.sav", "save.sav", &wanted)]
+        );
+        // A file new to the cloud goes to every platform.
+        let p = plan(&SyncState::default(), &local, &full(&[]));
+        assert_eq!(p.upload[0].file.platforms, PLATFORM_ALL);
+    }
+
     fn set_mtime(path: &Path, secs: u64) {
         fs::File::options()
             .write(true)
@@ -1511,7 +1611,10 @@ mod tests {
 
         // A record entry with the same size and time is trusted, so the
         // planted SHA-1 comes back; a changed time means reading again.
-        let mut known = SyncState::default();
+        let mut known = SyncState {
+            started: 3_000,
+            ..Default::default()
+        };
         let planted = File {
             sha: [7; 20],
             ..a.clone()
@@ -1528,6 +1631,11 @@ mod tests {
         let again = scan(&remote, &known).unwrap();
         assert_eq!(again["dir/a.sav"].sha, [7; 20]);
         assert_eq!(again["b.sav"].sha, sha1(b"bbb"));
+
+        // Modified in the second the last sync began: it could have been
+        // rewritten after that sync read it, so it is read again.
+        known.started = 1_000;
+        assert_eq!(scan(&remote, &known).unwrap()["dir/a.sav"].sha, sha1(b"aaa"));
     }
 
     #[test]
