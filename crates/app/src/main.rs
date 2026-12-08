@@ -4,6 +4,7 @@
 //! keeps screen state, renders it, and turns button presses into commands.
 
 mod clock;
+mod cloud;
 mod downloads;
 mod friends;
 mod game;
@@ -31,6 +32,7 @@ use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::{InstallState, VerifyResult};
 use steam_core::launch::LaunchOption;
+use steam_core::syncs::{CloudAnswer, CloudState};
 use steam_core::{Achievement, Command, CommandSender, OwnedApp, Update};
 
 fn main() -> iced::Result {
@@ -124,6 +126,8 @@ enum Message {
     SaveProperties,
     /// Which launch option Play starts a game with (`None`: the first).
     SetStartOption(u32, Option<LaunchOption>),
+    /// The player's answer to a game's Steam Cloud question.
+    CloudAnswer(u32, CloudAnswer),
 }
 
 enum Screen {
@@ -171,6 +175,8 @@ struct App {
 
     installs: Arc<HashMap<u32, InstallState>>,
     games: Arc<HashMap<u32, GameState>>,
+    /// Games whose Steam Cloud files are syncing or wait on the player.
+    cloud: Arc<HashMap<u32, CloudState>>,
     launch_info: Arc<LaunchInfo>,
     /// When each game was last started here, as Unix seconds.
     last_played: Arc<HashMap<u32, u64>>,
@@ -244,6 +250,7 @@ impl App {
             window_width: 1280.0,
             installs: Arc::default(),
             games: Arc::default(),
+            cloud: Arc::default(),
             launch_info: Arc::default(),
             last_played: Arc::default(),
             confirm_uninstall: None,
@@ -378,6 +385,7 @@ impl App {
             Message::PropertiesLine(line) => self.edit_properties_line(line),
             Message::SaveProperties => self.submit_properties(),
             Message::SetStartOption(appid, option) => self.send(Command::SetStartOption { appid, option }),
+            Message::CloudAnswer(appid, answer) => self.send(Command::CloudAnswer { appid, answer }),
             Message::SetCompatTool(appid, tool) => self.send(Command::SetCompatTool {
                 appid,
                 tool: Some(tool),
@@ -586,6 +594,7 @@ impl App {
                 }
                 self.games = games;
             }
+            Update::Cloud(cloud) => self.cloud = cloud,
             Update::LaunchInfo(info) => self.launch_info = info,
             Update::LastPlayed(played) => {
                 self.last_played = played;
@@ -768,6 +777,14 @@ impl App {
             middle,
             shell::status_bar(self.download_summary(), unread, self.show_friends)
         ];
+        // A sync waiting on the player comes first: a launch may hang on it.
+        if let Some((appid, state)) = self.cloud_question() {
+            return ui::modal(
+                window,
+                self.cloud_view(appid, state),
+                Message::CloudAnswer(appid, CloudAnswer::Dismiss),
+            );
+        }
         match &self.properties {
             Some(state) => ui::modal(window, self.properties_view(state), Message::CloseProperties),
             None => window.into(),

@@ -13,6 +13,10 @@
 //! through sign-outs and reconnects; while online, Steam is told which are running.
 //!
 //! Friends and chats are known only while online, kept by `Social`.
+//!
+//! While online, a game that saves through the shim has its Steam Cloud
+//! files synced by `Syncs` before it starts and after it exits. Offline it
+//! starts without; the next sync picks up what changed.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,6 +32,7 @@ use tokio::task::JoinSet;
 
 use crate::art::{self, ArtIndex, ArtKind, ArtRequest, ArtSender};
 use crate::cache::{self, LibraryCache};
+use crate::cloud;
 use crate::friends::{FriendsView, Status};
 use crate::games::{Account, GameState, Games, LaunchInfo};
 use crate::installer::{InstallState, Installer, Session, VerifyResult};
@@ -36,6 +41,7 @@ use crate::launch_line::LaunchLine;
 use crate::library::{self, OwnedApp};
 use crate::social::Social;
 use crate::stats;
+use crate::syncs::{CloudAnswer, CloudState, Link, Syncs};
 
 /// Text the player typed that must stay out of logs: a password or a Steam
 /// Guard code. Its `Debug` shows only that it is hidden.
@@ -84,7 +90,8 @@ pub enum Command {
     /// in the install queue; [`Command::Pause`] stops it and
     /// [`Command::Install`] carries it on.
     Verify(u32),
-    /// Start an installed game with one of its launch options.
+    /// Start an installed game with one of its launch options. While
+    /// online, its Steam Cloud files are synced first; see [`Update::Cloud`].
     Launch {
         appid: u32,
         option: LaunchOption,
@@ -140,6 +147,13 @@ pub enum Command {
     },
     /// Zero removes the cap. The value is bytes per second.
     SetBandwidthLimit(u64),
+    /// The player's answer to a game's Steam Cloud question.
+    CloudAnswer {
+        /// The game.
+        appid: u32,
+        /// What to do.
+        answer: CloudAnswer,
+    },
 }
 
 /// What the client tells the UI.
@@ -180,6 +194,9 @@ pub enum Update {
     },
     /// Games that are running, stopping or failed to start. Games not listed aren't running.
     Games(Arc<HashMap<u32, GameState>>),
+    /// Games whose Steam Cloud files are syncing, or that wait on the
+    /// player ([`Command::CloudAnswer`]). Games not listed have neither.
+    Cloud(Arc<HashMap<u32, CloudState>>),
     /// Proton builds and choices, and which games need a Steam client.
     LaunchInfo(Arc<LaunchInfo>),
     /// When each game was last started from rusty-vapor, as Unix seconds.
@@ -218,10 +235,11 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (update_tx, update_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let (installer, mut games, status) = tokio::task::spawn_blocking(|| {
+        let (installer, mut games, syncs, status) = tokio::task::spawn_blocking(|| {
             (
                 Installer::load(),
                 Games::load(),
+                Syncs::load(),
                 Status::load(Status::path().as_deref()),
             )
         })
@@ -243,6 +261,7 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
             http,
             installer,
             games,
+            syncs,
             apps: Arc::default(),
             app_index: HashMap::new(),
             art,
@@ -261,6 +280,7 @@ struct Client {
     http: cm::HttpClient,
     installer: Installer,
     games: Games,
+    syncs: Syncs,
     /// The library as last shown, for a game's launch details.
     apps: Arc<Vec<OwnedApp>>,
     /// Where each app is in `apps`.
@@ -341,10 +361,17 @@ impl Client {
             };
             let ended = self.stay_online(online).await;
             match &ended {
-                Ended::Logout(_) => self.installer.stop_all(),
-                _ => self.installer.suspend(),
+                Ended::Logout(_) => {
+                    self.installer.stop_all();
+                    self.syncs.forget_all();
+                }
+                _ => {
+                    self.installer.suspend();
+                    self.syncs.connection_lost();
+                }
             }
             self.tell_installs();
+            self.tell_cloud();
             match ended {
                 Ended::Quit => return,
                 Ended::Logout(account) => forget(account).await,
@@ -631,6 +658,12 @@ impl Client {
         let mut achievement_fetches = JoinSet::new();
         let mut achievement_tasks = HashMap::new();
         let mut license_revision = 0u64;
+        let link = Link {
+            conn: online.conn.clone(),
+            http: self.http.clone(),
+            cell_id: online.cell_id,
+            machine_name: self.device.clone(),
+        };
 
         loop {
             tokio::select! {
@@ -761,6 +794,18 @@ impl Client {
                         });
                         achievement_tasks.insert(task.id(), (appid, request_id));
                     }
+                    Some(Command::Launch { appid, option }) if self.cloud_platform(appid).is_some() => {
+                        let platform = self.cloud_platform(appid).expect("checked by the guard");
+                        self.syncs.before_launch(appid, option, platform, &link);
+                        self.tell_cloud();
+                    }
+                    Some(Command::CloudAnswer { appid, answer }) => {
+                        let launch = self.syncs.answer(appid, answer, Some(&link));
+                        self.tell_cloud();
+                        if let Some(option) = launch {
+                            self.start_synced(appid, option, &link).await;
+                        }
+                    }
                     Some(command) => {
                         let changed = self.on_command(command, Some(&online.conn)).await;
                         if changed.installs {
@@ -784,9 +829,21 @@ impl Client {
                     self.games.check_steamworks(installed).await;
                     self.tell(Update::LaunchInfo(self.games.info()));
                 }
-                _ = self.games.ended() => {
+                appid = self.games.ended() => {
                     self.tell_games();
                     self.send_playing(&online.conn);
+                    if let Some(platform) = self.cloud_platform(appid) {
+                        self.syncs.after_exit(appid, platform, &link);
+                        self.tell_cloud();
+                    }
+                }
+                finished = self.syncs.finished(), if self.syncs.any_syncing() => {
+                    let appid = finished.0;
+                    let launch = self.syncs.on_finished(finished);
+                    self.tell_cloud();
+                    if let Some(option) = launch {
+                        self.start_synced(appid, option, &link).await;
+                    }
                 }
                 _ = progress_tick.tick(), if self.installer.is_running() => {
                     if self.installer.tick() {
@@ -862,21 +919,17 @@ impl Client {
                 self.installer.uninstall(appid).await;
                 self.install_command(|_| {})
             }
-            Command::Launch { appid, option } => {
-                let Some((library, app)) = self.installer.ready(appid) else {
-                    return Changed::default();
+            Command::Launch { appid, option } => Changed {
+                playing: self.start_game(appid, option, conn).await,
+                ..Changed::default()
+            },
+            Command::CloudAnswer { appid, answer } => {
+                let launch = self.syncs.answer(appid, answer, None);
+                self.tell_cloud();
+                let playing = match launch {
+                    Some(option) => self.start_game(appid, option, conn).await,
+                    None => false,
                 };
-                let runtime = self
-                    .apps
-                    .iter()
-                    .find(|a| a.appid == appid)
-                    .and_then(|a| a.linux_runtime.clone());
-                self.games.launch(appid, option, runtime, library, app, conn).await;
-                self.tell_games();
-                let playing = self.games.is_running(appid);
-                if playing {
-                    self.tell(Update::LastPlayed(self.games.last_played()));
-                }
                 Changed {
                     playing,
                     ..Changed::default()
@@ -983,6 +1036,58 @@ impl Client {
             | Command::CancelLogin
             | Command::Logout => Changed::default(),
         }
+    }
+
+    /// Starts an installed game. Returns whether it is running now.
+    async fn start_game(&mut self, appid: u32, option: LaunchOption, conn: Option<&Connection>) -> bool {
+        let Some((library, app)) = self.installer.ready(appid) else {
+            // A launch can wait on a sync or a question long enough for the
+            // game to be uninstalled or start updating meanwhile.
+            self.games.fail(
+                appid,
+                "Can't start",
+                "The game isn't installed and ready any more.".into(),
+            );
+            self.tell_games();
+            return false;
+        };
+        let runtime = self
+            .apps
+            .iter()
+            .find(|a| a.appid == appid)
+            .and_then(|a| a.linux_runtime.clone());
+        self.games.launch(appid, option, runtime, library, app, conn).await;
+        self.tell_games();
+        let playing = self.games.is_running(appid);
+        if playing {
+            self.tell(Update::LastPlayed(self.games.last_played()));
+        }
+        playing
+    }
+
+    /// Starts a game once its files are synced, and tells Steam it is playing.
+    async fn start_synced(&mut self, appid: u32, option: LaunchOption, link: &Link) {
+        if self.start_game(appid, option, Some(&link.conn)).await {
+            self.send_playing(&link.conn);
+        }
+    }
+
+    /// The platform `appid`'s Steam Cloud files sync as, if they sync
+    /// around play: an installed game, not running, that saves through the shim.
+    fn cloud_platform(&self, appid: u32) -> Option<cloud::Platform> {
+        if !self.syncs.enabled() || self.games.is_running(appid) || !self.games.uses_shim_storage(appid) {
+            return None;
+        }
+        let (_, app) = self.installer.ready(appid)?;
+        Some(if app.windows_build {
+            cloud::Platform::Windows
+        } else {
+            cloud::Platform::Linux
+        })
+    }
+
+    fn tell_cloud(&self) {
+        self.tell(Update::Cloud(self.syncs.states()));
     }
 
     fn install_command(&mut self, change: impl FnOnce(&mut Installer)) -> Changed {

@@ -176,7 +176,14 @@ impl App {
 
         container(
             row![
-                main_action(app, install, game, &self.launch_info),
+                main_action(
+                    app,
+                    install,
+                    game,
+                    &self.launch_info,
+                    self.cloud_note(app.appid),
+                    self.cloud_syncing(app.appid)
+                ),
                 facts,
                 icon_button(icons::HEART, "Favourite (coming later)", None),
                 icon_button(icons::SETTINGS, "Properties", Some(Message::OpenProperties(app.appid))),
@@ -374,6 +381,8 @@ fn main_action<'a>(
     install: Option<&'a InstallState>,
     game: Option<&'a GameState>,
     info: &LaunchInfo,
+    cloud: Option<Element<'a, Message>>,
+    syncing: bool,
 ) -> Element<'a, Message> {
     let id = app.appid;
     let big = |content: Element<'a, Message>, message: Message| {
@@ -448,6 +457,15 @@ fn main_action<'a>(
                 };
                 let mut line = row![].spacing(10).align_y(Center);
                 match crate::library::play_option(app, platform, info) {
+                    // Play waits: the files may change under a game started now.
+                    Some(_) if syncing => {
+                        line = line.push(
+                            button(container(label(icons::PLAY, "Play")).center_x(Fill))
+                                .padding([13, 24])
+                                .width(ACTION_WIDTH)
+                                .style(theme::primary),
+                        );
+                    }
                     Some(option) => {
                         line = line.push(
                             big(label(icons::PLAY, "Play"), Message::Launch(id, option.clone())).style(theme::primary),
@@ -460,11 +478,12 @@ fn main_action<'a>(
                         small(icon_label(icons::REFRESH, "Update", 14), Message::Install(id)).style(theme::primary),
                     );
                 }
+                let mut below = column![line].spacing(6);
                 if let Some(GameState::Failed { note: short, details }) = game {
                     let why = reason_under(text(short.as_str()).size(12).style(theme::colored(theme::DANGER)));
-                    return column![line, hint(why, details)].spacing(6).into();
+                    below = below.push(hint(why, details));
                 }
-                line.into()
+                below.extend(cloud).into()
             }
         },
     }

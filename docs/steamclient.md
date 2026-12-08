@@ -155,8 +155,9 @@ a desktop notification (`org.freedesktop.Notifications` on the session bus).
 The shim implements every `STEAMREMOTESTORAGE_INTERFACE_VERSION` Proton 10
 knows (`001` to `014` and `016`; Proton has no thunk for slot 24 of `005`).
 Files go to `<userdata>/<account id>/<appid>/remote/`, the official client's
-layout, and nothing leaves the machine: syncing that folder with Steam Cloud
-is rusty-vapor's job (issue #48). A write lands in `remote-partial/` beside
+layout. The shim never talks to Steam Cloud: rusty-vapor syncs that folder
+(`steam-core`'s `cloud` and `syncs` modules) before a game starts and after
+it exits, while signed in, never while the game runs. A write lands in `remote-partial/` beside
 it and is renamed into place. Names may use `\` or `/` between folders; `..`
 is refused, as is a name that goes through a symlink inside `remote/`. Files
 are only kept for a known account (the steam id isn't 0).

@@ -203,6 +203,12 @@ impl Games {
         self.running.contains_key(&appid)
     }
 
+    /// Whether `appid` keeps its Steam Cloud files through the shim's
+    /// `ISteamRemoteStorage`, so they need syncing around play.
+    pub fn uses_shim_storage(&self, appid: u32) -> bool {
+        self.has_shim() && self.steamworks.contains(&appid)
+    }
+
     /// Starts `appid` with `option`. `linux_runtime` is the Steam Linux
     /// Runtime its native Linux build asks for. `conn`, if signed in, is asked
     /// for the game's ownership ticket. Failures show in [`Games::states`].
@@ -420,7 +426,8 @@ impl Games {
         let _ = token;
     }
 
-    fn fail(&mut self, appid: u32, note: &str, details: String) {
+    /// Shows `appid` as failed to start, with a short `note` and the `details` behind it.
+    pub(crate) fn fail(&mut self, appid: u32, note: &str, details: String) {
         self.states.insert(
             appid,
             GameState::Failed {

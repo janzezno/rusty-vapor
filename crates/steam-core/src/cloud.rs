@@ -1146,6 +1146,11 @@ pub enum PendingKind {
 /// machines are still doing with its files. Call it before [`sync`]; if the
 /// list isn't empty, the player should hear about it before the game starts.
 ///
+/// Steam refuses this from rusty-vapor with EResult 108 (`InvalidSignature`),
+/// whether `client_id` is our own, the logon's `client_instance_id`, or sent
+/// after a logon with a `machine_id`: it seems kept for Valve's client.
+/// Checked live on 2026-12-08; nothing calls it.
+///
 /// # Errors
 /// From Steam.
 pub async fn launch_intent(ctx: &Ctx<'_>) -> Result<Vec<PendingOperation>, Error> {
