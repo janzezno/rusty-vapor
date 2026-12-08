@@ -11,6 +11,7 @@ mod grid;
 mod icons;
 mod library;
 mod login;
+mod properties;
 mod settings;
 mod shell;
 mod speed;
@@ -112,6 +113,16 @@ enum Message {
     WindowFocused(bool),
     /// The window's new width, for pages that change layout when narrow.
     WindowResized(f32),
+    /// Open a game's Properties dialog.
+    OpenProperties(u32),
+    /// Close it, keeping the launch options if they read.
+    CloseProperties,
+    /// The launch options field changed.
+    PropertiesLine(String),
+    /// Enter in the launch options field.
+    SaveProperties,
+    /// Which launch option Play starts a game with (`None`: the first).
+    SetStartOption(u32, Option<LaunchOption>),
 }
 
 enum Screen {
@@ -200,6 +211,11 @@ struct App {
     speed_graph: iced::widget::canvas::Cache,
     /// The download the Downloads page's banner shows.
     download_banner: Option<downloads::Banner>,
+    /// The Properties dialog, while it is open.
+    properties: Option<properties::PropertiesState>,
+    /// How much room each installed game takes, as of when its page or
+    /// dialog was last opened.
+    sizes: HashMap<u32, u64>,
 }
 
 impl App {
@@ -251,6 +267,8 @@ impl App {
             speed: speed::History::default(),
             speed_graph: iced::widget::canvas::Cache::new(),
             download_banner: None,
+            properties: None,
+            sizes: HashMap::new(),
         }
     }
 
@@ -299,6 +317,7 @@ impl App {
                 self.achievements.clear();
                 self.achievement_requests.clear();
                 self.signed_in_as = None;
+                self.properties = None;
                 self.page = Page::Library;
                 self.screen = Screen::Busy("Signing out…".into());
             }
@@ -353,6 +372,11 @@ impl App {
             Message::Verify(appid) => self.send(Command::Verify(appid)),
             Message::Launch(appid, option) => self.send(Command::Launch { appid, option }),
             Message::Stop(appid) => self.send(Command::Stop(appid)),
+            Message::OpenProperties(appid) => return self.open_properties(appid),
+            Message::CloseProperties => self.close_properties(),
+            Message::PropertiesLine(line) => self.edit_properties_line(line),
+            Message::SaveProperties => self.submit_properties(),
+            Message::SetStartOption(appid, option) => self.send(Command::SetStartOption { appid, option }),
             Message::SetCompatTool(appid, tool) => self.send(Command::SetCompatTool {
                 appid,
                 tool: Some(tool),
@@ -389,6 +413,7 @@ impl App {
                 self.hovered = None;
                 self.confirm_uninstall = None;
                 self.browse_error = None;
+                self.remember_size(appid);
                 self.want_these([ArtKind::Hero, ArtKind::Logo, ArtKind::Cover].map(|kind| (appid, kind)));
                 self.request_achievements(appid);
             }
@@ -514,6 +539,9 @@ impl App {
                     // downloads instead.
                     self.finished.retain(|id| *id != appid);
                 }
+                if matches!(result, VerifyResult::Done { .. }) {
+                    self.remember_size(appid);
+                }
                 self.verified.insert(appid, result);
             }
             Update::Installs(installs) => {
@@ -522,6 +550,7 @@ impl App {
                     if was_busy && matches!(state, InstallState::Installed { .. }) {
                         self.finished.retain(|id| id != appid);
                         self.finished.push(*appid);
+                        self.remember_size(*appid);
                     }
                 }
                 let banner = downloads::next_banner(self.download_banner, &installs);
@@ -534,6 +563,9 @@ impl App {
                 // A check's result holds only until the app is queued,
                 // updated or uninstalled.
                 self.verified
+                    .retain(|appid, _| matches!(installs.get(appid), Some(InstallState::Installed { .. })));
+                // An uninstalled game has no size to show; a reinstall reads it again.
+                self.sizes
                     .retain(|appid, _| matches!(installs.get(appid), Some(InstallState::Installed { .. })));
                 self.installs = installs;
                 if self.page == Page::Downloads {
@@ -615,10 +647,17 @@ impl App {
         } else {
             Subscription::none()
         };
+        // Only while the dialog is up, so Esc costs nothing otherwise.
+        let escape = if self.properties.is_some() {
+            iced::event::listen_with(escape_pressed)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
             Subscription::run(client_worker),
             iced::event::listen_with(window_event),
             sampler,
+            escape,
         ])
     }
 
@@ -724,11 +763,14 @@ impl App {
         ]
         .height(Fill);
         let unread: u32 = self.friends.friends.iter().map(|f| f.unread).sum();
-        column![
+        let window = column![
             middle,
             shell::status_bar(self.download_summary(), unread, self.show_friends)
-        ]
-        .into()
+        ];
+        match &self.properties {
+            Some(state) => ui::modal(window, self.properties_view(state), Message::CloseProperties),
+            None => window.into(),
+        }
     }
 
     /// How wide the page between the rail and the friends panel is.
@@ -783,6 +825,20 @@ fn window_event(event: iced::Event, _status: iced::event::Status, _window: iced:
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowFocused(false)),
         iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowResized(size.width)),
         iced::Event::Window(iced::window::Event::Opened { size, .. }) => Some(Message::WindowResized(size.width)),
+        _ => None,
+    }
+}
+
+/// Esc, which closes the Properties dialog.
+fn escape_pressed(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
+    match event {
+        // Captured or not: the launch options field, focused when the dialog
+        // opens, captures Esc to drop focus, and waiting for an ignored one
+        // would take a second press. Nothing else in the dialog uses Esc.
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            ..
+        }) => Some(Message::CloseProperties),
         _ => None,
     }
 }

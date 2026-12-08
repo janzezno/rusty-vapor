@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use iced::widget::{Text, button, column, container, image, row, space, stack, text, tooltip};
+use iced::widget::{
+    Text, button, center, column, container, image, mouse_area, opaque, row, space, stack, text, tooltip,
+};
 use iced::{Center, Color, Element, Fill};
 use steam_core::friends::{Presence, Status};
 
@@ -221,6 +223,21 @@ pub fn ago(now: u64, then: u64) -> String {
     };
     let s = if count == 1 { "" } else { "s" };
     format!("{count} {unit}{s} ago")
+}
+
+/// `content` in a card over `base`, which is dimmed. A press outside the
+/// card sends `on_close`; presses inside it go no further.
+pub fn modal<'a>(
+    base: impl Into<Element<'a, Message>>,
+    content: impl Into<Element<'a, Message>>,
+    on_close: Message,
+) -> Element<'a, Message> {
+    stack![
+        base.into(),
+        opaque(mouse_area(container(space()).width(Fill).height(Fill).style(theme::backdrop)).on_press(on_close)),
+        center(opaque(content)).padding(24),
+    ]
+    .into()
 }
 
 #[cfg(test)]

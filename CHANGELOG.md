@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each release has a build for Linux on x86-64 to download, with the app and
   its `libsteamclient.so` together in one archive. The archive includes
   `THIRD-PARTY-LICENSES.txt` with the licence of every crate built into them.
+- **Properties** on a game's page, and a gear on its row in the List view,
+  open a dialog with the game's launch options, which way Play starts it, its
+  compatibility tool, and its installed files (size, folder, browse, verify
+  files and uninstall). Esc or a click outside closes it. The game page's
+  Size now shows how much room the game takes.
 - **Browse local files** on a game's page opens its install folder in the
   file manager.
 - **Verify files** on a game's page checks every installed file against

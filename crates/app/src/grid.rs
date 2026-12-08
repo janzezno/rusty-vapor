@@ -12,7 +12,6 @@ use steam_core::art::ArtKind;
 use steam_core::depots::Platform;
 use steam_core::games::GameState;
 use steam_core::installer::InstallState;
-use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
 
 use crate::library::{RowState, SCROLLBAR, Show, Spot, demo_of, list_id, note, small};
@@ -589,14 +588,11 @@ fn action<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
                 } else {
                     Platform::current()
                 };
-                match launch::for_platform(&app.launch, platform).first() {
-                    Some(option) => small(
-                        icon_label(icons::PLAY, "Play", 13),
-                        Message::Launch(id, (*option).clone()),
-                    )
-                    .style(theme::primary)
-                    .width(Fill)
-                    .into(),
+                match crate::library::play_option(app, platform, state.info) {
+                    Some(option) => small(icon_label(icons::PLAY, "Play", 13), Message::Launch(id, option.clone()))
+                        .style(theme::primary)
+                        .width(Fill)
+                        .into(),
                     None if *update_available => small(icon_label(icons::REFRESH, "Update", 13), Message::Install(id))
                         .style(theme::primary)
                         .width(Fill)

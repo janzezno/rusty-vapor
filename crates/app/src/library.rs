@@ -655,46 +655,24 @@ fn game_controls<'a>(
     };
     if windows_build {
         r = r.push(tag("Windows", theme::PLATFORM));
-        let tools = &state.info.compat_tools;
-        if platform != Platform::current() && !tools.is_empty() {
-            let selected = state.info.compat_choices.get(&id).or(tools.first()).cloned();
-            r = r.push(
-                pick_list(tools.clone(), selected, move |tool| Message::SetCompatTool(id, tool))
-                    .text_size(12)
-                    .padding([4, 8])
-                    .width(150)
-                    .style(theme::select),
-            );
-        }
     }
     if update_available {
         r = r.push(small(icon_label(icons::REFRESH, "Update", 13), Message::Install(id)).style(theme::primary));
     }
 
-    let options = launch::for_platform(&app.launch, platform);
-    match options.split_first() {
-        Some((first, rest)) => {
+    match play_option(app, platform, state.info) {
+        Some(option) => {
             r = r.push(
-                small(
-                    icon_label(icons::PLAY, "Play", 13),
-                    Message::Launch(id, (*first).clone()),
-                )
-                .style(theme::primary),
+                small(icon_label(icons::PLAY, "Play", 13), Message::Launch(id, option.clone())).style(theme::primary),
             );
-            if !rest.is_empty() {
-                let others: Vec<Choice> = rest.iter().map(|o| Choice((*o).clone())).collect();
-                r = r.push(
-                    pick_list(others, None::<Choice>, move |c| Message::Launch(id, c.0))
-                        .placeholder("More…")
-                        .text_size(12)
-                        .padding([4, 8])
-                        .width(90)
-                        .style(theme::select),
-                );
-            }
         }
         None => r = r.push(hint(note("Can't start"), "Steam lists no way to start this build.")),
     }
+    r = r.push(icon_button(
+        icons::SETTINGS,
+        "Properties",
+        Some(Message::OpenProperties(id)),
+    ));
     r.push(icon_button(
         icons::TRASH,
         "Uninstall",
@@ -724,6 +702,16 @@ pub fn percent(done: u64, total: u64) -> f32 {
         return 0.0;
     }
     (done.min(total) as f64 * 100.0 / total as f64).floor() as f32
+}
+
+/// The way to start `app` that Play uses: the one chosen in its
+/// Properties if it is still listed, else the first.
+pub(crate) fn play_option<'a>(app: &'a OwnedApp, platform: Platform, info: &LaunchInfo) -> Option<&'a LaunchOption> {
+    let options = launch::for_platform(&app.launch, platform);
+    info.start_options
+        .get(&app.appid)
+        .and_then(|start| options.iter().copied().find(|o| start.matches(o)))
+        .or_else(|| options.first().copied())
 }
 
 pub fn human_size(bytes: u64) -> String {
