@@ -2,21 +2,22 @@
 
 use iced::widget::{button, center, column, container, qr_code, row, space, text, text_input};
 use iced::{Center, Color, Element, Fill};
+use steam_core::client::Secret;
 
 use crate::ui::{icon, icon_label};
 use crate::{App, Message, icons, theme};
 
 impl App {
     pub(crate) fn login_view<'a>(&'a self, error: Option<&'a str>) -> Element<'a, Message> {
-        let can_submit = !self.account.trim().is_empty() && !self.password.is_empty();
+        let can_submit = !self.account.trim().is_empty() && !self.password.expose().is_empty();
         let mut form = column![
             heading("Sign in", "Use your Steam account"),
             field("Account name", &self.account)
                 .on_input(Message::AccountChanged)
                 .on_submit(Message::SubmitLogin),
-            field("Password", &self.password)
+            field("Password", self.password.expose())
                 .secure(true)
-                .on_input(Message::PasswordChanged)
+                .on_input(|text| Message::PasswordChanged(Secret::new(text)))
                 .on_submit(Message::SubmitLogin),
             button(text("Sign in").font(theme::SEMIBOLD).width(Fill).center())
                 .width(Fill)
@@ -44,8 +45,8 @@ impl App {
     ) -> Element<'a, Message> {
         let mut form = column![
             heading("Steam Guard", prompt),
-            field("Code", &self.code)
-                .on_input(Message::CodeChanged)
+            field("Code", self.code.expose())
+                .on_input(|text| Message::CodeChanged(Secret::new(text)))
                 .on_submit(Message::SubmitCode)
                 .size(20),
             row![
@@ -57,7 +58,7 @@ impl App {
                 button(text("Continue").font(theme::SEMIBOLD))
                     .padding([10, 20])
                     .style(theme::primary)
-                    .on_press_maybe((!self.code.trim().is_empty()).then_some(Message::SubmitCode)),
+                    .on_press_maybe((!self.code.expose().trim().is_empty()).then_some(Message::SubmitCode)),
             ],
         ];
         if mobile_approval {

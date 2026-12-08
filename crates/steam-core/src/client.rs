@@ -39,7 +39,10 @@ use crate::stats;
 
 /// Text the player typed that must stay out of logs: a password or a Steam
 /// Guard code. Its `Debug` shows only that it is hidden.
-#[derive(Clone, PartialEq, Eq)]
+///
+/// That is all it guards against: the text is a plain `String`, is not wiped
+/// from memory on drop, and each clone is another copy.
+#[derive(Clone, Default)]
 pub struct Secret(String);
 
 impl Secret {

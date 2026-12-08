@@ -60,8 +60,8 @@ enum Message {
     ClientReady(CommandSender),
     Client(Update),
     AccountChanged(String),
-    PasswordChanged(String),
-    CodeChanged(String),
+    PasswordChanged(Secret),
+    CodeChanged(Secret),
     SubmitLogin,
     UseQr,
     SubmitCode,
@@ -148,8 +148,8 @@ struct App {
     banner: Option<String>,
 
     account: String,
-    password: String,
-    code: String,
+    password: Secret,
+    code: Secret,
 
     signed_in_as: Option<String>,
     library: Option<Arc<Vec<OwnedApp>>>,
@@ -226,8 +226,8 @@ impl App {
             screen: Screen::Busy("Starting…".into()),
             banner: None,
             account: String::new(),
-            password: String::new(),
-            code: String::new(),
+            password: Secret::default(),
+            code: Secret::default(),
             signed_in_as: None,
             library: None,
             filter: String::new(),
@@ -295,19 +295,19 @@ impl App {
             Message::PasswordChanged(v) => self.password = v,
             Message::CodeChanged(v) => self.code = v,
             Message::SubmitLogin => {
-                if !self.account.trim().is_empty() && !self.password.is_empty() {
+                if !self.account.trim().is_empty() && !self.password.expose().is_empty() {
                     let command = Command::LoginWithPassword {
                         account: self.account.trim().to_owned(),
                         // Taken out of the state so the password is not kept around.
-                        password: Secret::new(std::mem::take(&mut self.password)),
+                        password: std::mem::take(&mut self.password),
                     };
                     self.send(command);
                 }
             }
             Message::UseQr => self.send(Command::LoginWithQr),
             Message::SubmitCode => {
-                if !self.code.trim().is_empty() {
-                    let command = Command::SubmitCode(Secret::new(std::mem::take(&mut self.code)));
+                if !self.code.expose().trim().is_empty() {
+                    let command = Command::SubmitCode(std::mem::take(&mut self.code));
                     self.send(command);
                 }
             }
