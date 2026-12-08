@@ -3,17 +3,16 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use iced::widget::{button, column, container, image, pick_list, progress_bar, row, scrollable, space, stack, text};
+use iced::widget::{button, column, container, image, progress_bar, row, scrollable, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill};
 use steam_core::art::ArtKind;
 use steam_core::depots::Platform;
-use steam_core::games::GameState;
-use steam_core::installer::{InstallState, VerifyResult};
+use steam_core::games::{GameState, LaunchInfo};
+use steam_core::installer::InstallState;
 use steam_core::installs::LibraryFolder;
-use steam_core::launch;
 use steam_core::{AppKind, OwnedApp};
 
-use crate::library::{Choice, note, small};
+use crate::library::{note, small};
 use crate::shell::Page;
 use crate::ui::{ago, avatar, caps, hint, icon, icon_button, icon_label, placeholder, presence_color, seeded_color};
 use crate::{App, Message, icons, theme};
@@ -137,7 +136,12 @@ impl App {
         // narrow page instead of pushing the icons off the edge.
         let facts = row![
             fact("Platform", platform.to_owned()),
-            fact("Size", "—".into()),
+            fact(
+                "Size",
+                self.sizes
+                    .get(&app.appid)
+                    .map_or_else(|| "—".into(), |&bytes| crate::library::human_size(bytes)),
+            ),
             // Only starts from rusty-vapor are known; "—" for none yet.
             fact(
                 "Last played",
@@ -172,10 +176,10 @@ impl App {
 
         container(
             row![
-                main_action(app, install, game),
+                main_action(app, install, game, &self.launch_info),
                 facts,
                 icon_button(icons::HEART, "Favourite (coming later)", None),
-                icon_button(icons::SETTINGS, "Properties (coming later)", None),
+                icon_button(icons::SETTINGS, "Properties", Some(Message::OpenProperties(app.appid))),
             ]
             .spacing(28)
             .align_y(Center),
@@ -186,124 +190,30 @@ impl App {
         .into()
     }
 
-    /// Launch options, compatibility tool, file check and uninstall.
+    /// What the Properties dialog would change, and a way in.
     fn manage<'a>(&'a self, app: &'a OwnedApp) -> Element<'a, Message> {
         let id = app.appid;
-        let mut items = column![caps("Manage")].spacing(12);
-        let installed = matches!(self.installs.get(&id), Some(InstallState::Installed { .. }));
-        // Its files may be open or changing while it runs.
-        let running = matches!(self.games.get(&id), Some(GameState::Running | GameState::Stopping));
-
-        if let Some(InstallState::Installed { windows_build, .. }) = self.installs.get(&id) {
-            let platform = if *windows_build {
-                Platform::Windows
-            } else {
-                Platform::current()
-            };
-            let options = launch::for_platform(&app.launch, platform);
-            if options.len() > 1 {
-                let others: Vec<Choice> = options[1..].iter().map(|o| Choice((*o).clone())).collect();
-                items = items.push(
-                    row![
-                        text("Other ways to start").size(theme::META).width(180),
-                        pick_list(others, None::<Choice>, move |c| Message::Launch(id, c.0))
-                            .placeholder("Choose…")
-                            .text_size(theme::META)
-                            .padding([6, 10])
-                            .width(240)
-                            .style(theme::select),
-                    ]
-                    .align_y(Center)
-                    .wrap()
-                    .vertical_spacing(6),
-                );
-            }
-            let tools = &self.launch_info.compat_tools;
-            if *windows_build && platform != Platform::current() && !tools.is_empty() {
-                let selected = self.launch_info.compat_choices.get(&id).or(tools.first()).cloned();
-                items = items.push(
-                    row![
-                        text("Compatibility tool").size(theme::META).width(180),
-                        pick_list(tools.clone(), selected, move |tool| Message::SetCompatTool(id, tool))
-                            .text_size(theme::META)
-                            .padding([6, 10])
-                            .width(240)
-                            .style(theme::select),
-                    ]
-                    .align_y(Center)
-                    .wrap()
-                    .vertical_spacing(6),
-                );
-            }
-        }
-
-        let mut buttons = row![
-            button(icon_label(icons::FOLDER_OPEN, "Browse local files", 13))
-                .padding([5, 12])
-                .style(theme::quiet_on_card)
-                .on_press_maybe(installed.then_some(Message::BrowseFiles(id))),
-            button(icon_label(icons::SHIELD_CHECK, "Verify files", 13))
-                .padding([5, 12])
-                .style(theme::quiet_on_card)
-                .on_press_maybe((installed && !running).then_some(Message::Verify(id))),
+        let mut items = column![
+            row![
+                column![
+                    caps("Properties"),
+                    text(self.properties_summary(id)).size(theme::META).style(theme::muted),
+                ]
+                .spacing(4)
+                .width(Fill),
+                button(icon_label(icons::SETTINGS, "Edit properties", 13))
+                    .padding([5, 12])
+                    .style(theme::quiet_on_card)
+                    .on_press(Message::OpenProperties(id)),
+            ]
+            .align_y(Center)
+            .spacing(12),
         ]
-        .spacing(8);
-        if installed
-            || matches!(
-                self.installs.get(&id),
-                Some(InstallState::Paused(_) | InstallState::Failed(_))
-            )
-        {
-            if self.confirm_uninstall == Some(id) {
-                buttons = buttons
-                    .push(note("Uninstall this game?"))
-                    .push(small(text("Uninstall").size(13), Message::Uninstall(id)).style(theme::danger))
-                    .push(small(text("Keep").size(13), Message::AskUninstall(None)).style(theme::quiet_on_card));
-            } else {
-                buttons = buttons.push(
-                    small(
-                        icon_label(icons::TRASH, "Uninstall", 13),
-                        Message::AskUninstall(Some(id)),
-                    )
-                    .style(theme::quiet_on_card),
-                );
-            }
+        .spacing(12);
+        // A check that stopped is worth seeing without opening the dialog.
+        if let Some(note) = self.verify_note(id) {
+            items = items.push(note);
         }
-        items = items.push(buttons.align_y(Center).wrap().vertical_spacing(8));
-        match self.verified.get(&id) {
-            Some(VerifyResult::Done { repaired: 0 }) => items = items.push(note("Checked: all files are intact.")),
-            Some(VerifyResult::Done { repaired: 1 }) => {
-                items = items.push(note("Checked: 1 damaged or missing file was repaired."));
-            }
-            Some(VerifyResult::Done { repaired }) => {
-                items = items.push(note(format!(
-                    "Checked: {repaired} damaged or missing files were repaired."
-                )));
-            }
-            Some(VerifyResult::Failed(error)) => {
-                items = items.push(
-                    text(format!(
-                        "The file check stopped: {error}. Verify files again to carry on."
-                    ))
-                    .size(12)
-                    .style(theme::colored(theme::DANGER))
-                    .wrapping(text::Wrapping::WordOrGlyph),
-                );
-            }
-            Some(VerifyResult::Paused) => {
-                items = items.push(note("The file check is paused. Verify files again to carry on."));
-            }
-            None => {}
-        }
-        if let Some((_, error)) = self.browse_error.as_ref().filter(|(appid, _)| *appid == id) {
-            items = items.push(
-                text(error)
-                    .size(12)
-                    .style(theme::colored(theme::DANGER))
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            );
-        }
-
         container(items).padding(16).width(Fill).style(theme::card).into()
     }
 
@@ -418,7 +328,7 @@ impl App {
 
 /// Where `appid` is installed, from its `.acf` in the library folder. Reads
 /// the disk: one small file.
-fn install_folder(appid: u32) -> Result<PathBuf, String> {
+pub(crate) fn install_folder(appid: u32) -> Result<PathBuf, String> {
     let library = LibraryFolder::default_location().ok_or("Can't find the library folder.")?;
     let app = library
         .read_acf(appid)
@@ -426,6 +336,12 @@ fn install_folder(appid: u32) -> Result<PathBuf, String> {
     library
         .install_path(&app.installdir)
         .map_err(|error| format!("Can't open the install folder: {error}"))
+}
+
+/// How much room `appid` takes on disk, from its `.acf`; reads that file.
+pub(crate) fn installed_size(appid: u32) -> Option<u64> {
+    let library = LibraryFolder::default_location()?;
+    library.read_acf(appid).map(|app| app.size_on_disk)
 }
 
 /// Starts the desktop's file manager on `folder` without waiting for it.
@@ -457,6 +373,7 @@ fn main_action<'a>(
     app: &'a OwnedApp,
     install: Option<&'a InstallState>,
     game: Option<&'a GameState>,
+    info: &LaunchInfo,
 ) -> Element<'a, Message> {
     let id = app.appid;
     let big = |content: Element<'a, Message>, message: Message| {
@@ -530,11 +447,10 @@ fn main_action<'a>(
                     Platform::current()
                 };
                 let mut line = row![].spacing(10).align_y(Center);
-                match launch::for_platform(&app.launch, platform).first() {
+                match crate::library::play_option(app, platform, info) {
                     Some(option) => {
                         line = line.push(
-                            big(label(icons::PLAY, "Play"), Message::Launch(id, (*option).clone()))
-                                .style(theme::primary),
+                            big(label(icons::PLAY, "Play"), Message::Launch(id, option.clone())).style(theme::primary),
                         );
                     }
                     None => line = line.push(note("Can't start")),

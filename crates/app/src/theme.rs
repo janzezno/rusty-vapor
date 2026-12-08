@@ -330,6 +330,14 @@ pub fn tile(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// Dims the window behind a dialog.
+pub fn backdrop(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color { a: 0.6, ..BG }.into()),
+        ..container::Style::default()
+    }
+}
+
 /// The foot of a cover: fades from clear to dark so text and buttons read on any art.
 pub fn scrim(_theme: &Theme) -> container::Style {
     container::Style {
