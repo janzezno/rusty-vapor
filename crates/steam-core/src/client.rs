@@ -32,6 +32,7 @@ use crate::friends::{FriendsView, Status};
 use crate::games::{Account, GameState, Games, LaunchInfo};
 use crate::installer::{InstallState, Installer, Session, VerifyResult};
 use crate::launch::LaunchOption;
+use crate::launch_line::LaunchLine;
 use crate::library::{self, OwnedApp};
 use crate::social::Social;
 use crate::stats;
@@ -68,6 +69,22 @@ pub enum Command {
     SetCompatTool {
         appid: u32,
         tool: Option<String>,
+    },
+    /// Set a game's launch options, as typed: `NAME=value`, a wrapper, the
+    /// word `%command%` and arguments. A blank line removes them. Kept for next time.
+    SetLaunchLine {
+        /// The game.
+        appid: u32,
+        /// The options as typed.
+        line: LaunchLine,
+    },
+    /// Choose which of a game's launch options the UI starts it with
+    /// (`None`: the first). Kept for next time; see [`LaunchInfo::start_options`].
+    SetStartOption {
+        /// The game.
+        appid: u32,
+        /// One of the game's listed options, or `None` for the first.
+        option: Option<LaunchOption>,
     },
     /// Change how the player shows to friends. Kept for next time.
     SetStatus(Status),
@@ -844,6 +861,16 @@ impl Client {
             }
             Command::SetCompatTool { appid, tool } => {
                 self.games.set_compat_tool(appid, tool).await;
+                self.tell(Update::LaunchInfo(self.games.info()));
+                Changed::default()
+            }
+            Command::SetLaunchLine { appid, line } => {
+                self.games.set_launch_line(appid, line).await;
+                self.tell(Update::LaunchInfo(self.games.info()));
+                Changed::default()
+            }
+            Command::SetStartOption { appid, option } => {
+                self.games.set_start_option(appid, option.as_ref()).await;
                 self.tell(Update::LaunchInfo(self.games.info()));
                 Changed::default()
             }

@@ -6,6 +6,7 @@
 //! online again it tells Steam about them again.
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,10 +15,12 @@ use steam_proto::CMsgClientGamesPlayed;
 use steam_proto::c_msg_client_games_played::GamePlayed;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::compat::{self, CompatChoices, CompatTool};
+use crate::compat::{self, CompatTool};
 use crate::depots::Platform;
+use crate::game_settings::{GameSettings, StartOption};
 use crate::installs::{InstalledApp, LibraryFolder};
 use crate::launch::LaunchOption;
+use crate::launch_line::{self, LaunchLine};
 use crate::library::OwnedApp;
 use crate::played::{self, LastPlayed};
 use crate::runner::{self, Ended, RunDirs, Wrapper};
@@ -47,6 +50,10 @@ pub struct LaunchInfo {
     pub compat_tools: Vec<String>,
     /// The Proton build picked for each game; games not listed use the default.
     pub compat_choices: HashMap<u32, String>,
+    /// The launch options typed for each game; games not listed have none.
+    pub launch_lines: HashMap<u32, LaunchLine>,
+    /// The way to start each game that Play uses; games not listed use the first.
+    pub start_options: HashMap<u32, StartOption>,
     /// Installed games that ship the Steamworks API and so need a Steam client.
     pub steamworks: HashSet<u32>,
     /// Whether games get rusty-vapor's steamclient shim, which stands in for one.
@@ -75,7 +82,7 @@ pub(crate) struct Games {
     ended_tx: mpsc::UnboundedSender<(u32, std::io::Result<Ended>)>,
     ended_rx: mpsc::UnboundedReceiver<(u32, std::io::Result<Ended>)>,
     tools: Vec<CompatTool>,
-    choices: CompatChoices,
+    settings: GameSettings,
     steamworks: HashSet<u32>,
     /// When each game was last started; saved in `data`.
     played: LastPlayed,
@@ -109,7 +116,7 @@ impl Games {
             ended_tx,
             ended_rx,
             tools: compat::detect(),
-            choices: CompatChoices::load(),
+            settings: GameSettings::load(),
             steamworks: HashSet::new(),
             played: data
                 .as_deref()
@@ -164,9 +171,19 @@ impl Games {
         Arc::new(LaunchInfo {
             compat_tools: self.tools.iter().map(|t| t.name.clone()).collect(),
             compat_choices: self
-                .choices
-                .iter()
+                .settings
+                .tools()
                 .map(|(appid, name)| (appid, name.to_owned()))
+                .collect(),
+            launch_lines: self
+                .settings
+                .launch_lines()
+                .map(|(appid, line)| (appid, line.clone()))
+                .collect(),
+            start_options: self
+                .settings
+                .start_options()
+                .map(|(appid, start)| (appid, start.clone()))
                 .collect(),
             steamworks: self.steamworks.clone(),
             has_shim: self.has_shim(),
@@ -201,7 +218,7 @@ impl Games {
         if self.is_running(appid) {
             return;
         }
-        let choices = self.choices.clone();
+        let settings = self.settings.clone();
         let data = self.data.clone();
         // The shim's socket and a token for this start, which brings the ticket.
         #[cfg(target_os = "linux")]
@@ -242,7 +259,7 @@ impl Games {
             };
             let wrapper = if needs_compat {
                 Wrapper::Proton(
-                    choices
+                    settings
                         .tool_for(&tools, appid)
                         .ok_or(runner::LaunchError::NoCompatTool.to_string())?,
                 )
@@ -252,6 +269,11 @@ impl Games {
                 Wrapper::None
             };
             let mut plan = runner::plan(appid, &install_dir, &option, wrapper, &dirs).map_err(|e| e.to_string())?;
+            if let Some(line) = settings.launch_line(appid) {
+                // The text of the line must not reach the message.
+                let custom = launch_line::parse(line).map_err(|e| format!("Your launch options are not valid: {e}"))?;
+                plan.custom = Some(custom);
+            }
             if let Some((shim, (socket, token))) = shim {
                 match SteamHome::prepare(&dirs.data, &shim) {
                     Ok(home) => {
@@ -296,11 +318,14 @@ impl Games {
             Err(err) => {
                 tracing::warn!(appid, %err, "could not start game");
                 self.forget_token(token.as_deref());
-                self.fail(
-                    appid,
-                    "Can't start",
-                    format!("Could not start {:?}: {err}", plan.program),
-                );
+                // Only a missing or non-executable program can be the wrapper's;
+                // its name stays out of the message.
+                let wrapped = plan.custom.as_ref().is_some_and(|c| !c.prefix.is_empty());
+                let mut details = format!("Could not start {:?}: {err}", plan.program);
+                if wrapped && matches!(err.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) {
+                    details.push_str(". If that is not the game, check the program in your launch options.");
+                }
+                self.fail(appid, "Can't start", details);
                 return;
             }
         };
@@ -407,13 +432,29 @@ impl Games {
 
     /// Picks the Proton build for `appid` (`None`: the default) and saves the choice.
     pub async fn set_compat_tool(&mut self, appid: u32, tool: Option<String>) {
-        self.choices.set(appid, tool);
-        let choices = self.choices.clone();
-        let saved = tokio::task::spawn_blocking(move || choices.save())
+        self.settings.set_tool(appid, tool);
+        self.save_settings("Proton choice").await;
+    }
+
+    /// Sets the launch options of `appid` (a blank line removes them) and saves them.
+    pub async fn set_launch_line(&mut self, appid: u32, line: LaunchLine) {
+        self.settings.set_launch_line(appid, line);
+        self.save_settings("launch options").await;
+    }
+
+    /// Sets which launch option Play uses for `appid` (`None`: the first) and saves it.
+    pub async fn set_start_option(&mut self, appid: u32, option: Option<&LaunchOption>) {
+        self.settings.set_start_option(appid, option.map(StartOption::from));
+        self.save_settings("way to start").await;
+    }
+
+    async fn save_settings(&self, what: &str) {
+        let settings = self.settings.clone();
+        let saved = tokio::task::spawn_blocking(move || settings.save())
             .await
             .expect("save task");
         if let Err(err) = saved {
-            tracing::warn!(%err, "could not save Proton choice");
+            tracing::warn!(%err, "could not save the {what}");
         }
     }
 
@@ -496,7 +537,7 @@ mod tests {
             ended_tx,
             ended_rx,
             tools: Vec::new(),
-            choices: CompatChoices::default(),
+            settings: GameSettings::default(),
             steamworks: HashSet::new(),
             played: LastPlayed::default(),
             data: Some(root.join("data")),
@@ -574,5 +615,41 @@ mod tests {
             games.states().get(&10),
             Some(GameState::Failed { note, details }) if note == "Can't start" && details.contains("gone.sh")
         ));
+    }
+
+    #[tokio::test]
+    async fn bad_launch_options_stop_the_start_without_quoting_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut games, library, app, option) = setup(tmp.path(), "sleep 30");
+        games
+            .settings
+            .set_launch_line(10, LaunchLine::new("TOKEN=hunter2 \"oops"));
+        games.launch(10, option, None, library, app, None).await;
+        assert!(!games.any_running());
+        let Some(GameState::Failed { note, details }) = games.states().get(&10).cloned() else {
+            panic!("{:?}", games.states());
+        };
+        assert_eq!(note, "Can't start");
+        assert!(
+            details.contains("unclosed quote") && !details.contains("hunter2"),
+            "{details}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_wrapper_is_reported_without_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut games, library, app, option) = setup(tmp.path(), "sleep 30");
+        games
+            .settings
+            .set_launch_line(10, LaunchLine::new("no-such-wrapper-xyz %command%"));
+        games.launch(10, option, None, library, app, None).await;
+        let Some(GameState::Failed { details, .. }) = games.states().get(&10).cloned() else {
+            panic!("{:?}", games.states());
+        };
+        assert!(
+            details.contains("your launch options") && !details.contains("no-such-wrapper"),
+            "{details}"
+        );
     }
 }

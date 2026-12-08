@@ -20,6 +20,7 @@ use thiserror::Error;
 
 use crate::compat::CompatTool;
 use crate::launch::LaunchOption;
+use crate::launch_line::Custom;
 use crate::steam_home::SteamHome;
 
 /// How long a game gets to close after being asked before it is killed.
@@ -98,6 +99,9 @@ pub struct LaunchPlan {
     /// A 32-bit Windows program run through Proton. Proton gives those our
     /// 64-bit shim only in WoW64 mode.
     pub windows_32bit: bool,
+    /// The player's launch options. They go around `program` and `args`; see
+    /// [`spawn`].
+    pub custom: Option<Custom>,
 }
 
 /// What a game runs inside.
@@ -155,6 +159,7 @@ pub fn plan(
                 make_executable: None,
                 steam_home: None,
                 windows_32bit: false,
+                custom: None,
             });
         }
         return Ok(LaunchPlan {
@@ -163,6 +168,7 @@ pub fn plan(
             make_executable,
             steam_home: None,
             windows_32bit: false,
+            custom: None,
             program: exe.into_os_string(),
             args,
             cwd,
@@ -213,6 +219,7 @@ pub fn plan(
         make_executable,
         steam_home: None,
         windows_32bit,
+        custom: None,
     })
 }
 
@@ -391,6 +398,15 @@ pub fn spawn(plan: &LaunchPlan, log: &Path) -> io::Result<Game> {
     for (key, value) in &plan.env {
         writeln!(out, "rusty-vapor: {key}={}", value.to_string_lossy())?;
     }
+    // Launch options can hold secrets, so only their size is logged.
+    if let Some(custom) = plan.custom.as_ref().filter(|c| !c.is_empty()) {
+        writeln!(
+            out,
+            "rusty-vapor: with your launch options (words: {}, variables: {}; not shown)",
+            custom.prefix.len() + custom.suffix.len(),
+            custom.env.len()
+        )?;
+    }
 
     #[cfg(target_os = "linux")]
     if let Some(home) = &plan.steam_home {
@@ -418,12 +434,27 @@ pub fn spawn(plan: &LaunchPlan, log: &Path) -> io::Result<Game> {
 }
 
 /// The command for `plan`, with its output going to `out`.
+///
+/// The player's prefix comes first, so it wraps whatever the plan runs, Proton
+/// or the runtime's entry point included; their suffix goes last. Their
+/// variables are set after the plan's, so theirs win.
 fn command(plan: &LaunchPlan, out: &std::fs::File) -> io::Result<tokio::process::Command> {
-    let mut command = tokio::process::Command::new(&plan.program);
+    let custom = plan.custom.as_ref();
+    let mut prefix = custom.map(|c| c.prefix.as_slice()).unwrap_or_default().iter();
+    let mut command = match prefix.next() {
+        Some(wrapper) => {
+            let mut command = tokio::process::Command::new(wrapper);
+            command.args(prefix).arg(&plan.program);
+            command
+        }
+        None => tokio::process::Command::new(&plan.program),
+    };
     command
         .args(&plan.args)
+        .args(custom.map(|c| c.suffix.as_slice()).unwrap_or_default())
         .current_dir(&plan.cwd)
         .envs(plan.env.iter().map(|(k, v)| (k, v)))
+        .envs(custom.into_iter().flat_map(|c| c.env.iter().map(|(k, v)| (k, v))))
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out.try_clone()?);
@@ -916,6 +947,7 @@ mod tests {
             make_executable: None,
             steam_home: None,
             windows_32bit: false,
+            custom: None,
         }
     }
 
@@ -974,6 +1006,46 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         let expected = format!("{}\n{}\n{uid}\n", shim.display(), std::process::id());
         assert!(text.ends_with(&expected), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launch_options_wrap_the_command_and_stay_out_of_the_log() {
+        use crate::launch_line::{LaunchLine, parse};
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("10.log");
+        // The wrapper reports its environment, then runs the rest as given.
+        let wrapper = tmp.path().join("wrap.sh");
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\necho \"wrapped FOO=$FOO BASE=$BASE\"\nexec \"$@\"\n",
+        )
+        .unwrap();
+        make_executable(&wrapper).unwrap();
+
+        let mut plan = script_plan(tmp.path(), "echo \"ran with: $*\"");
+        plan.args.push("game".into());
+        plan.env.push(("BASE", "from-plan".into()));
+        let line = format!("FOO=hunter2 '{}' %command% -x 'a b'", wrapper.display());
+        plan.custom = Some(parse(&LaunchLine::new(line)).unwrap());
+
+        let ended = spawn(&plan, &log).unwrap().run(std::future::pending()).await.unwrap();
+        assert!(matches!(ended, Ended::Exited(status) if status.success()));
+        let text = std::fs::read_to_string(&log).unwrap();
+        // The wrapper ran first, with their variable and the plan's.
+        assert!(text.contains("wrapped FOO=hunter2 BASE=from-plan"), "{text}");
+        // Their suffix came after the game's own arguments; `sh -c` takes the
+        // first of them ("game") as $0, so `$*` starts at the suffix.
+        assert!(text.contains("ran with: -x a b"), "{text}");
+        assert!(
+            text.contains("with your launch options (words: 3, variables: 1; not shown)"),
+            "{text}"
+        );
+        // The log shows no value or wrapper path from the line itself, apart
+        // from the wrapper's own output above.
+        let header: String = text.lines().filter(|l| l.starts_with("rusty-vapor:")).collect();
+        assert!(!header.contains("hunter2") && !header.contains("wrap.sh"), "{header}");
+        assert!(!format!("{plan:?}").contains("hunter2"));
     }
 
     #[cfg(unix)]

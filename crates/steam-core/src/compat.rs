@@ -10,9 +10,8 @@
 //! container the command must run inside. That runtime is found the same way
 //! and its command goes in front.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::installs::LibraryFolder;
@@ -368,83 +367,6 @@ fn file_name(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Which tool the user picked for each game, kept in `<data dir>/rusty-vapor/compat.vdf`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CompatChoices {
-    by_app: BTreeMap<u32, String>,
-}
-
-impl CompatChoices {
-    /// The saved choices; none if the file is missing or unreadable.
-    pub fn load() -> Self {
-        crate::dirs::app_data_dir()
-            .map(|d| Self::load_from(&d.join("compat.vdf")))
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self) -> io::Result<()> {
-        let dir = crate::dirs::app_data_dir().ok_or_else(|| io::Error::other("no data directory"))?;
-        self.save_to(&dir.join("compat.vdf"))
-    }
-
-    fn load_from(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::default();
-        };
-        let Ok((_, root)) = vdf::parse_text(&text) else {
-            tracing::warn!(path = %path.display(), "unreadable compat tool choices");
-            return Self::default();
-        };
-        let by_app = root
-            .entries()
-            .iter()
-            .filter_map(|(id, name)| Some((id.parse().ok()?, name.as_str()?.to_owned())))
-            .collect();
-        CompatChoices { by_app }
-    }
-
-    fn save_to(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let root = Vdf::Map(
-            self.by_app
-                .iter()
-                .map(|(id, name)| (id.to_string(), Vdf::Str(name.clone())))
-                .collect(),
-        );
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, vdf::to_text("CompatToolMapping", &root))?;
-        std::fs::rename(&tmp, path)
-    }
-
-    /// Every game with a picked tool, and the tool's name.
-    pub fn iter(&self) -> impl Iterator<Item = (u32, &str)> {
-        self.by_app.iter().map(|(&appid, name)| (appid, name.as_str()))
-    }
-
-    /// The tool picked for `appid`, by name.
-    pub fn get(&self, appid: u32) -> Option<&str> {
-        self.by_app.get(&appid).map(String::as_str)
-    }
-
-    /// Picks `tool` for `appid`; `None` goes back to the default.
-    pub fn set(&mut self, appid: u32, tool: Option<String>) {
-        match tool {
-            Some(name) => self.by_app.insert(appid, name),
-            None => self.by_app.remove(&appid),
-        };
-    }
-
-    /// The tool `appid` runs with: the one picked if it is still there,
-    /// else the default.
-    pub fn tool_for<'a>(&self, tools: &'a [CompatTool], appid: u32) -> Option<&'a CompatTool> {
-        self.get(appid)
-            .and_then(|name| tools.iter().find(|t| t.name == name))
-            .or_else(|| default_tool(tools))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -632,26 +554,18 @@ mod tests {
     }
 
     #[test]
-    fn choices_round_trip_and_fallback() {
+    fn picked_tool_falls_back_to_the_default() {
+        use crate::game_settings::GameSettings;
         let tmp = tempfile::tempdir().unwrap();
         let (steam, _) = machine(tmp.path());
         let tools = detect_in(&[steam], &[], &[]);
 
-        let path = tmp.path().join("data/compat.vdf");
-        let mut choices = CompatChoices::load_from(&path);
-        assert_eq!(choices, CompatChoices::default());
-        choices.set(10, Some("Proton 8.0".into()));
-        choices.set(20, Some("Removed Proton".into()));
-        choices.save_to(&path).unwrap();
-
-        let loaded = CompatChoices::load_from(&path);
-        assert_eq!(loaded, choices);
-        assert_eq!(loaded.tool_for(&tools, 10).unwrap().name, "Proton 8.0");
+        let mut settings = GameSettings::default();
+        settings.set_tool(10, Some("Proton 8.0".into()));
+        settings.set_tool(20, Some("Removed Proton".into()));
+        assert_eq!(settings.tool_for(&tools, 10).unwrap().name, "Proton 8.0");
         // A picked tool that is gone falls back to the default.
-        assert_eq!(loaded.tool_for(&tools, 20).unwrap().name, "Proton 10.0");
-        assert_eq!(loaded.tool_for(&tools, 30).unwrap().name, "Proton 10.0");
-
-        choices.set(10, None);
-        assert_eq!(choices.get(10), None);
+        assert_eq!(settings.tool_for(&tools, 20).unwrap().name, "Proton 10.0");
+        assert_eq!(settings.tool_for(&tools, 30).unwrap().name, "Proton 10.0");
     }
 }
