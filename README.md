@@ -9,11 +9,9 @@ A lightweight desktop client for the Steam network, written in Rust.
 The goal is the same features as the official client with far less CPU and memory:
 a native GPU-drawn UI (iced) and no embedded web browser.
 
-![The rusty-vapor library: installed games on a shelf above a cover grid, with the friends panel on the right](docs/screenshot.png)
+![The rusty-vapor library: recently played games above a cover grid, with the friends panel on the right](docs/screenshot.png)
 
 > Not affiliated with or endorsed by Valve Corporation. "Steam" is a trademark of Valve.
-> Third-party clients go against the letter of the Steam Subscriber Agreement:
-> test with an account you can afford to lose.
 
 ## Status
 
@@ -27,7 +25,11 @@ Early. Working today:
   what changed since last time is fetched from Steam
 - Installing, updating and uninstalling games, with progress, pause and resume.
   On Linux and macOS, games without a native build get their Windows build
-  (marked "Windows version").
+  (marked "Windows version"). The Downloads page shows the current download
+  with a graph of its network and disk speeds.
+- A Properties dialog for each game: launch options, how Play starts it, its
+  compatibility tool, and its installed files (size, browse the folder, verify
+  files, uninstall). Verifying downloads again only what is damaged or missing.
 - A saved download bandwidth limit in Settings, applied to content server downloads.
 - Playing installed games, and stopping them. Windows versions run through a
   Proton build that is already installed (see below), chosen per game. While a
