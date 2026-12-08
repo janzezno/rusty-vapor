@@ -246,16 +246,6 @@ impl Installer {
             .collect()
     }
 
-    /// The size on disk of each app that is fully installed, in bytes, as
-    /// its manifest records it.
-    pub fn ready_sizes(&self) -> HashMap<u32, u64> {
-        self.installed
-            .iter()
-            .filter(|(appid, _)| matches!(self.states.get(appid), Some(InstallState::Installed { .. })))
-            .map(|(&appid, app)| (appid, app.size_on_disk))
-            .collect()
-    }
-
     /// The apps that are fully installed: app id, folder and build id.
     pub fn ready_apps(&self) -> Vec<(u32, std::path::PathBuf, u32)> {
         self.installed

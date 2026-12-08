@@ -147,10 +147,13 @@ impl GameSettings {
                 let entry = Entry {
                     tool: text_of(node, "tool"),
                     launch: launch.filter(|l| !l.is_blank()),
-                    start: node.get("start").map(|s| StartOption {
-                        executable: text_of(s, "executable").unwrap_or_default(),
-                        arguments: text_of(s, "arguments").unwrap_or_default(),
-                        workingdir: text_of(s, "workingdir").unwrap_or_default(),
+                    // Without an executable it could match any option with empty fields.
+                    start: node.get("start").and_then(|s| {
+                        Some(StartOption {
+                            executable: text_of(s, "executable").filter(|e| !e.is_empty())?,
+                            arguments: text_of(s, "arguments").unwrap_or_default(),
+                            workingdir: text_of(s, "workingdir").unwrap_or_default(),
+                        })
                     }),
                 };
                 (!entry.is_empty()).then_some((id.parse().ok()?, entry))
@@ -189,14 +192,25 @@ impl GameSettings {
                 })
                 .collect(),
         );
-        // The file can hold secrets in launch options; nobody else needs to read it.
+        // The file can hold secrets in launch options; nobody else needs to
+        // read it, so the temporary file is private from the moment it exists.
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, vdf::to_text("GameSettings", &root))?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            // A leftover file from a crash keeps its old mode otherwise.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+        io::Write::write_all(&mut file, vdf::to_text("GameSettings", &root).as_bytes())?;
+        file.sync_all()?;
         std::fs::rename(&tmp, path)
     }
 
@@ -319,6 +333,20 @@ mod tests {
         settings.set_tool(10, None);
         settings.set_launch_line(10, LaunchLine::new("  "));
         assert_eq!(settings, GameSettings::default());
+    }
+
+    #[test]
+    fn a_damaged_start_node_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("games.vdf"),
+            r#""GameSettings" { "10" { "tool" "P" "start" "" } "20" { "start" { "arguments" "-x" } } }"#,
+        )
+        .unwrap();
+        let loaded = GameSettings::load_from(tmp.path());
+        assert_eq!(loaded.tool(10), Some("P"));
+        assert_eq!(loaded.start_option(10), None);
+        assert_eq!(loaded.start_option(20), None);
     }
 
     #[test]

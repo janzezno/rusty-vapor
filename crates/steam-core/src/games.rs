@@ -317,9 +317,9 @@ impl Games {
             Err(err) => {
                 tracing::warn!(appid, %err, "could not start game");
                 self.forget_token(token.as_deref());
-                // The name of a program from the player's options stays out of the message.
+                // Any failure may be the wrapper's, and its name stays out of the message.
                 let wrapped = plan.custom.as_ref().is_some_and(|c| !c.prefix.is_empty());
-                let details = if wrapped && err.kind() == std::io::ErrorKind::NotFound {
+                let details = if wrapped {
                     format!(
                         "Could not start the program in your launch options, or {:?}: {err}",
                         plan.program

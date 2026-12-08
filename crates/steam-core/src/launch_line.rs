@@ -194,6 +194,8 @@ fn split(input: &str) -> Result<Vec<Word>, ParseError> {
                     match chars.next() {
                         Some((_, '"')) => break,
                         Some((_, '\\')) => match chars.next() {
+                            // A backslash before a newline joins the lines, as in a shell.
+                            Some((_, '\n')) => {}
                             Some((_, c @ ('"' | '\\' | '$' | '`'))) => word.text.push(c),
                             Some((_, c)) => {
                                 word.text.push('\\');
@@ -206,14 +208,16 @@ fn split(input: &str) -> Result<Vec<Word>, ParseError> {
                     }
                 }
             }
-            '\\' => {
-                let word = current.get_or_insert_with(new_word);
-                word.bare = false;
-                match chars.next() {
-                    Some((_, c)) => word.text.push(c),
-                    None => return Err(ParseError::TrailingBackslash),
+            '\\' => match chars.next() {
+                // A backslash before a newline joins the lines, as in a shell.
+                Some((_, '\n')) => {}
+                Some((_, c)) => {
+                    let word = current.get_or_insert_with(new_word);
+                    word.bare = false;
+                    word.text.push(c);
                 }
-            }
+                None => return Err(ParseError::TrailingBackslash),
+            },
             c => {
                 let word = current.get_or_insert_with(new_word);
                 word.text.push(c);
@@ -328,6 +332,13 @@ mod tests {
             parse(&LaunchLine::new("%command% %command%")).unwrap_err(),
             ParseError::RepeatedCommand
         );
+    }
+
+    #[test]
+    fn a_backslash_before_a_newline_joins_the_lines() {
+        let c = custom("wrap \\\n  %command% -x \"a\\\nb\"");
+        assert_eq!(c.prefix, os(&["wrap"]));
+        assert_eq!(c.suffix, os(&["-x", "ab"]));
     }
 
     #[test]

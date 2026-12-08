@@ -523,7 +523,6 @@ impl App {
                 self.games = games;
             }
             Update::LaunchInfo(info) => self.launch_info = info,
-            Update::InstalledSizes(_) => {}
             Update::LastPlayed(played) => {
                 self.last_played = played;
                 self.want_art();

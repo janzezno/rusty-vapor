@@ -402,7 +402,7 @@ pub fn spawn(plan: &LaunchPlan, log: &Path) -> io::Result<Game> {
     if let Some(custom) = plan.custom.as_ref().filter(|c| !c.is_empty()) {
         writeln!(
             out,
-            "rusty-vapor: with your launch options ({} words, {} variables; not shown)",
+            "rusty-vapor: with your launch options (words: {}, variables: {}; not shown)",
             custom.prefix.len() + custom.suffix.len(),
             custom.env.len()
         )?;
@@ -1038,7 +1038,7 @@ mod tests {
         // first of them ("game") as $0, so `$*` starts at the suffix.
         assert!(text.contains("ran with: -x a b"), "{text}");
         assert!(
-            text.contains("with your launch options (3 words, 1 variables; not shown)"),
+            text.contains("with your launch options (words: 3, variables: 1; not shown)"),
             "{text}"
         );
         // The log shows no value or wrapper path from the line itself, apart

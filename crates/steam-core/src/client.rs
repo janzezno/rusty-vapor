@@ -152,9 +152,6 @@ pub enum Update {
     Games(Arc<HashMap<u32, GameState>>),
     /// Proton builds and choices, and which games need a Steam client.
     LaunchInfo(Arc<LaunchInfo>),
-    /// The size on disk of each installed app, in bytes. Apps not listed
-    /// aren't installed.
-    InstalledSizes(Arc<HashMap<u32, u64>>),
     /// When each game was last started from rusty-vapor, as Unix seconds.
     /// Games not listed haven't been started here.
     LastPlayed(Arc<HashMap<u32, u64>>),
@@ -782,7 +779,6 @@ impl Client {
     /// Sends the install states, then how any file checks ended with them.
     fn tell_installs(&mut self) {
         self.tell(Update::Installs(self.installer.states()));
-        self.tell(Update::InstalledSizes(Arc::new(self.installer.ready_sizes())));
         for (appid, result) in self.installer.take_verify_results() {
             self.tell(Update::Verified { appid, result });
         }
