@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -855,6 +855,14 @@ impl Job {
             .filter(|d| !keyed.iter().any(|(k, _)| k.id == d.id))
             .copied()
             .collect();
+        // A file can move from one depot to another in an update: the depot
+        // that loses it would delete what the other one just wrote. Every
+        // depot shares the install folder, so no depot deletes a path that
+        // any current depot still has.
+        let kept = paths_in(work.iter().map(|w| &w.manifest));
+        for w in &mut work {
+            w.plan.delete.retain(|path| !kept.contains(path));
+        }
 
         let total: u64 = work.iter().map(|w| w.plan.total_bytes()).sum();
         let download: u64 = work.iter().map(|w| w.plan.download_bytes()).sum();
@@ -894,7 +902,8 @@ impl Job {
                     files: Vec::new(),
                     ..old.clone()
                 };
-                let plan = install::plan(Some(&old), &empty, &HashSet::new())?;
+                let mut plan = install::plan(Some(&old), &empty, &HashSet::new())?;
+                plan.delete.retain(|path| !kept.contains(path));
                 install::run(
                     Some(cdn.clone()),
                     depot.id,
@@ -1165,6 +1174,16 @@ impl Job {
     }
 }
 
+/// Every path the `manifests` install, relative to the install folder.
+/// Names that lead outside it are left out; `install::plan` refuses them.
+fn paths_in<'a>(manifests: impl IntoIterator<Item = &'a Manifest>) -> HashSet<PathBuf> {
+    manifests
+        .into_iter()
+        .flat_map(|m| &m.files)
+        .filter_map(|f| install::safe_path(&f.name).ok())
+        .collect()
+}
+
 /// Records file `index` of `depot` as in place, and as written by a file
 /// check's repair if `repaired`, saving the progress at most every
 /// [`SAVE_EVERY`]. Does nothing once the job has taken the progress.
@@ -1259,6 +1278,40 @@ mod tests {
             platform: Platform::current(),
             depots: depots.iter().map(|&(id, manifest)| DepotRef { id, manifest }).collect(),
         }
+    }
+
+    fn manifest(depot_id: u32, names: &[&str]) -> Manifest {
+        Manifest {
+            depot_id,
+            gid: 1,
+            creation_time: 0,
+            files: names
+                .iter()
+                .map(|name| steam_content::FileEntry {
+                    name: (*name).into(),
+                    size: 0,
+                    flags: 0,
+                    sha: vec![0; 20],
+                    chunks: vec![],
+                    link_target: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// `game.pak` moves from depot 11 to depot 12: 11's update must not
+    /// delete what 12 writes, while what no depot has any more still goes.
+    #[test]
+    fn a_file_moved_to_another_depot_is_not_deleted() {
+        let old_11 = manifest(11, &["game.pak", "old.txt"]);
+        let new_11 = manifest(11, &["readme.txt"]);
+        let new_12 = manifest(12, &["data\\game.pak", "game.pak"]);
+        let mut plan = install::plan(Some(&old_11), &new_11, &HashSet::new()).unwrap();
+        assert_eq!(plan.delete, [PathBuf::from("game.pak"), PathBuf::from("old.txt")]);
+
+        let kept = paths_in([&new_11, &new_12]);
+        plan.delete.retain(|path| !kept.contains(path));
+        assert_eq!(plan.delete, [PathBuf::from("old.txt")]);
     }
 
     #[test]
