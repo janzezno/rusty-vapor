@@ -306,14 +306,20 @@ impl Chats {
 /// emoticons and stickers become `:name:`, other tags leave their content,
 /// and `\[` is a plain bracket.
 pub fn plain_text(bbcode: &str) -> String {
-    let mut parser = Parser { rest: bbcode };
+    let mut parser = Parser { rest: bbcode, depth: 0 };
     let mut out = String::new();
     parser.content(None, &mut out);
     out
 }
 
+/// How deep tags may nest before more are shown as text. Each level is a
+/// call of [`Parser::content`], and the sender decides how many there are.
+const MAX_NESTING: usize = 32;
+
 struct Parser<'a> {
     rest: &'a str,
+    /// Tags open around the text being read.
+    depth: usize,
 }
 
 struct Tag<'a> {
@@ -344,10 +350,12 @@ impl<'a> Parser<'a> {
                         return;
                     }
                     // A closing tag with nothing open is dropped.
-                } else if let Some((tag, after)) = open_tag(self.rest) {
+                } else if let Some((tag, after)) = open_tag(self.rest).filter(|_| self.depth < MAX_NESTING) {
                     self.rest = after;
                     let mut body = String::new();
+                    self.depth += 1;
                     self.content(Some(&tag.name), &mut body);
+                    self.depth -= 1;
                     out.push_str(&shown(&tag, body));
                 } else {
                     out.push('[');
@@ -510,6 +518,18 @@ mod tests {
         assert_eq!(plain_text("ěšč [u]ž[/u] 🎮"), "ěšč ž 🎮");
         assert_eq!(plain_text("C:\\path"), "C:\\path");
         assert_eq!(plain_text("[spoiler][b]x[/spoiler]"), "x");
+    }
+
+    /// A friend's message decides how deep tags nest. Past a limit they are
+    /// shown as text, rather than recurse until the stack runs out.
+    #[test]
+    fn deep_nesting_does_not_overflow() {
+        let deep = "[b]".repeat(200_000) + "x";
+        let shown = plain_text(&deep);
+        assert!(shown.ends_with('x'));
+        assert!(shown.starts_with("[b]"));
+        let shallow = "[b]".repeat(MAX_NESTING) + "x";
+        assert_eq!(plain_text(&shallow), "x");
     }
 
     fn incoming(
