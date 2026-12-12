@@ -1513,6 +1513,7 @@ mod tests {
                 linux_runtime: None,
                 parent: None,
                 art: Default::default(),
+                auto_cloud: Default::default(),
             },
         );
         let session = Session {

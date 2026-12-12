@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cloud, a dialog shows both copies and asks which to keep. When a sync
   fails, it offers to try again or play anyway. Games started offline sync
   next time.
+- Auto-Cloud saves, which games keep in their own folders, sync the same
+  way, also for games that don't use the Steamworks API. Under Proton they
+  are kept in the game's Wine prefix, which is made for them if the game
+  never ran here. A save missing here before a game starts is downloaded
+  again rather than deleted from the cloud.
 
 ### Fixed
 

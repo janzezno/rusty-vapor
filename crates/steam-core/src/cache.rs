@@ -12,11 +12,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::art::{AppArt, LogoPin, LogoPosition};
+use crate::auto_cloud::{AutoCloud, RootOverride, SaveRule};
 use crate::launch::LaunchOption;
 use crate::library::{AppKind, OwnedApp};
 
 const MAGIC: &[u8; 4] = b"RVLC";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 /// What the cache knows about one account's library.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub struct CachedApp {
     pub parent: Option<u32>,
     /// Where its pictures are on Steam's CDN.
     pub art: AppArt,
+    /// Its Auto-Cloud rules.
+    pub auto_cloud: AutoCloud,
 }
 
 impl LibraryCache {
@@ -68,6 +71,7 @@ impl LibraryCache {
                 linux_runtime: app.linux_runtime.clone(),
                 parent: app.parent,
                 art: app.art.clone(),
+                auto_cloud: app.auto_cloud.clone(),
             })
             .collect();
         apps.sort_by_cached_key(|a| (a.name.to_lowercase(), a.appid));
@@ -168,7 +172,11 @@ fn kind_from_u8(byte: u8) -> AppKind {
 //                           str:description str:kind str:oslist u8:arch }
 //               str:linux_runtime (empty for none) u32:parent (0 for none)
 //               str:cover str:hero str:logo str:icon (empty for none)
-//               u8:logo_pin u16:logo_width u16:logo_height }
+//               u8:logo_pin u16:logo_width u16:logo_height
+//               u32:count { str:root str:path str:pattern u8:recursive
+//                           u32:count { str:platform } }
+//               u32:count { str:root str:os u8:equal str:use_instead str:add_path
+//                           u32:count { str:find str:replace } } }
 //   str = u32:len bytes (UTF-8)
 
 fn encode(cache: &LibraryCache) -> Vec<u8> {
@@ -217,6 +225,31 @@ fn encode(cache: &LibraryCache) -> Vec<u8> {
         out.push(art.logo_position.pin.to_u8());
         out.extend_from_slice(&art.logo_position.width.to_le_bytes());
         out.extend_from_slice(&art.logo_position.height.to_le_bytes());
+        let auto = &app.auto_cloud;
+        put(&mut out, auto.rules.len() as u32);
+        for rule in &auto.rules {
+            for text in [&rule.root, &rule.path, &rule.pattern] {
+                put_str(&mut out, text);
+            }
+            out.push(u8::from(rule.recursive));
+            put(&mut out, rule.platforms.len() as u32);
+            for platform in &rule.platforms {
+                put_str(&mut out, platform);
+            }
+        }
+        put(&mut out, auto.overrides.len() as u32);
+        for o in &auto.overrides {
+            put_str(&mut out, &o.root);
+            put_str(&mut out, &o.os);
+            out.push(u8::from(o.equal));
+            put_str(&mut out, &o.use_instead);
+            put_str(&mut out, &o.add_path);
+            put(&mut out, o.transforms.len() as u32);
+            for (find, replace) in &o.transforms {
+                put_str(&mut out, find);
+                put_str(&mut out, replace);
+            }
+        }
     }
     out
 }
@@ -283,6 +316,7 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
             icon,
             logo_position,
         };
+        let auto_cloud = r.auto_cloud()?;
         apps.insert(
             id,
             CachedApp {
@@ -293,6 +327,7 @@ fn decode(bytes: &[u8]) -> Option<LibraryCache> {
                 linux_runtime,
                 parent,
                 art,
+                auto_cloud,
             },
         );
     }
@@ -322,6 +357,40 @@ impl<'a> Reader<'a> {
 
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    /// Up to `n` items of the smallest size `min`, read by `item`: the count
+    /// comes from the file, so preallocation is capped by what is left.
+    fn list<T>(&mut self, min: usize, mut item: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let n = self.u32()? as usize;
+        let mut out = Vec::with_capacity(n.min(self.0.len() / min));
+        for _ in 0..n {
+            out.push(item(self)?);
+        }
+        Some(out)
+    }
+
+    fn auto_cloud(&mut self) -> Option<AutoCloud> {
+        let rules = self.list(17, |r| {
+            Some(SaveRule {
+                root: r.string()?,
+                path: r.string()?,
+                pattern: r.string()?,
+                recursive: r.take(1)?[0] != 0,
+                platforms: r.list(4, Reader::string)?,
+            })
+        })?;
+        let overrides = self.list(22, |r| {
+            Some(RootOverride {
+                root: r.string()?,
+                os: r.string()?,
+                equal: r.take(1)?[0] != 0,
+                use_instead: r.string()?,
+                add_path: r.string()?,
+                transforms: r.list(8, |r| Some((r.string()?, r.string()?)))?,
+            })
+        })?;
+        Some(AutoCloud { rules, overrides })
     }
 
     fn string(&mut self) -> Option<String> {
@@ -393,6 +462,23 @@ mod tests {
                                 height: 1000,
                             },
                         },
+                        auto_cloud: AutoCloud {
+                            rules: vec![SaveRule {
+                                root: "WinAppDataRoaming".into(),
+                                path: "Hra/{64BitSteamID}".into(),
+                                pattern: "*.sav".into(),
+                                recursive: true,
+                                platforms: vec!["Windows".into(), "Linux".into()],
+                            }],
+                            overrides: vec![RootOverride {
+                                root: "WinAppDataRoaming".into(),
+                                os: "Linux".into(),
+                                equal: true,
+                                use_instead: "LinuxXdgDataHome".into(),
+                                add_path: "hra".into(),
+                                transforms: vec![("Hra".into(), "hra".into())],
+                            }],
+                        },
                     },
                 ),
                 (
@@ -405,6 +491,7 @@ mod tests {
                         linux_runtime: None,
                         parent: Some(10),
                         art: AppArt::default(),
+                        auto_cloud: AutoCloud::default(),
                     },
                 ),
             ]),
