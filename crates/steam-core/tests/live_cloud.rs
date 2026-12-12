@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use steam_core::auto_cloud::{self, Places};
+use steam_core::auto_cloud::{self, Places, WindowsUser};
 use steam_core::cloud::{self, Ctx, Outcome, Platform, SyncState};
 use steam_core::library;
 use steam_net::{Connection, cm};
@@ -56,7 +56,7 @@ async fn downloads_an_apps_cloud_files() {
         home: Some(tmp.path().join("home")),
         xdg_data: Some(tmp.path().join("home/.local/share")),
         xdg_config: Some(tmp.path().join("home/.config")),
-        prefix: Some(tmp.path().join("pfx")),
+        windows: Some(WindowsUser::in_prefix(&tmp.path().join("pfx"))),
         steamid: conn.steamid().0,
     };
     let folders = auto_cloud::parse(&info).folders(&places);

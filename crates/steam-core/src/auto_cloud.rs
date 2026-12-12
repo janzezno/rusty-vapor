@@ -4,8 +4,9 @@
 //! The cloud names these files by a root and a path under it, as in
 //! `%WinAppDataRoaming%Balatro/1/meta.jkr`. [`AutoCloud::folders`] works out
 //! where each root is on this machine: the real home and XDG folders for a
-//! native Linux build, and the Wine prefix's user folders under Proton. A
-//! root with no folder here is left out, and its files with it.
+//! native Linux build, the Wine prefix's user folders under Proton, and the
+//! user's own folders for a Windows build on Windows. A root with no folder
+//! here is left out, and its files with it.
 //!
 //! Root overrides change only where a root is on disk. The cloud name keeps
 //! the rule's own root and path, so the same file syncs between platforms.
@@ -17,6 +18,99 @@ use crate::vdf::Vdf;
 
 /// The Wine user every Proton prefix has.
 const PROTON_USER: &str = "drive_c/users/steamuser";
+
+#[cfg(windows)]
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[cfg(windows)]
+const DOCUMENTS: Guid = Guid {
+    data1: 0xfdd39ad0,
+    data2: 0x238f,
+    data3: 0x46af,
+    data4: [0xad, 0xb4, 0x6c, 0x85, 0x48, 0x03, 0x69, 0xc7],
+};
+#[cfg(windows)]
+const LOCAL_APP_DATA: Guid = Guid {
+    data1: 0xf1b32785,
+    data2: 0x6fba,
+    data3: 0x4fcf,
+    data4: [0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91],
+};
+#[cfg(windows)]
+const LOCAL_APP_DATA_LOW: Guid = Guid {
+    data1: 0xa520a1a4,
+    data2: 0x1780,
+    data3: 0x4ff6,
+    data4: [0xbd, 0x18, 0x16, 0x73, 0x43, 0xc5, 0xaf, 0x16],
+};
+#[cfg(windows)]
+const ROAMING_APP_DATA: Guid = Guid {
+    data1: 0x3eb685db,
+    data2: 0x65f9,
+    data3: 0x4cf6,
+    data4: [0xa0, 0x3a, 0xe3, 0xef, 0x65, 0x72, 0x9f, 0x3d],
+};
+#[cfg(windows)]
+const SAVED_GAMES: Guid = Guid {
+    data1: 0x4c5c32ff,
+    data2: 0xbb9d,
+    data3: 0x43b0,
+    data4: [0xb5, 0xb4, 0x2d, 0x72, 0xe5, 0x4e, 0xaa, 0xa4],
+};
+#[cfg(windows)]
+const PROGRAM_DATA: Guid = Guid {
+    data1: 0x62ab5d82,
+    data2: 0xfdc1,
+    data3: 0x4dc3,
+    data4: [0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97],
+};
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+unsafe extern "system" {
+    #[link_name = "SHGetKnownFolderPath"]
+    fn sh_get_known_folder_path(id: *const Guid, flags: u32, token: *mut std::ffi::c_void, path: *mut *mut u16) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "ole32")]
+unsafe extern "system" {
+    #[link_name = "CoTaskMemFree"]
+    fn co_task_mem_free(ptr: *mut std::ffi::c_void);
+}
+
+#[cfg(windows)]
+fn known_folder(id: &Guid) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    let mut raw = std::ptr::null_mut();
+    // SHGetKnownFolderPath allocates the UTF-16 string with CoTaskMemAlloc;
+    // it must be freed even when the call fails. See Microsoft's API contract.
+    // https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath
+    let result = unsafe { sh_get_known_folder_path(id, 0, std::ptr::null_mut(), &mut raw) };
+    if raw.is_null() {
+        return None;
+    }
+    let path = if result == 0 {
+        let mut len = 0;
+        // The successful call returned a valid, NUL-terminated UTF-16 string.
+        while unsafe { *raw.add(len) } != 0 {
+            len += 1;
+        }
+        let wide = unsafe { std::slice::from_raw_parts(raw, len) };
+        Some(PathBuf::from(std::ffi::OsString::from_wide(wide)))
+    } else {
+        None
+    };
+    unsafe { co_task_mem_free(raw.cast()) };
+    path.filter(|path| path.is_absolute())
+}
 
 /// How a sync's temporary files in an Auto-Cloud folder start. [`list`]
 /// skips them, so one left by a crash is never synced.
@@ -80,9 +174,8 @@ pub struct Places {
     pub xdg_data: Option<PathBuf>,
     /// `$XDG_CONFIG_HOME`, or `~/.config`.
     pub xdg_config: Option<PathBuf>,
-    /// The Wine prefix (`.../pfx`) the game runs in under Proton, whether or
-    /// not it exists yet; `None` for a native build.
-    pub prefix: Option<PathBuf>,
+    /// Where the Windows roots are; `None` leaves them out.
+    pub windows: Option<WindowsUser>,
     /// The account's SteamID, for the `{...}` names in rule paths.
     pub steamid: u64,
 }
@@ -90,7 +183,8 @@ pub struct Places {
 impl Places {
     /// The places for a game installed in `install_dir`, running as
     /// `platform`, with its Wine prefix (if any) at `prefix`. The Linux
-    /// folders come from the environment.
+    /// folders come from the environment, and so do the Windows ones on
+    /// Windows when there is no prefix.
     pub fn new(platform: Platform, install_dir: PathBuf, prefix: Option<PathBuf>, steamid: u64) -> Places {
         let env_dir = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
         let home = env_dir("HOME");
@@ -101,7 +195,11 @@ impl Places {
             xdg_data: env_dir("XDG_DATA_HOME").or_else(|| under_home(".local/share")),
             xdg_config: env_dir("XDG_CONFIG_HOME").or_else(|| under_home(".config")),
             home,
-            prefix,
+            windows: match prefix {
+                Some(prefix) => Some(WindowsUser::in_prefix(&prefix)),
+                None if cfg!(windows) => WindowsUser::native(),
+                None => None,
+            },
             steamid,
         }
     }
@@ -114,17 +212,16 @@ impl Places {
         }
         match self.platform {
             Platform::Windows => {
-                let prefix = self.prefix.as_ref()?;
-                let user = prefix.join(PROTON_USER);
-                Some(match root.as_str() {
-                    "winmydocuments" => user.join("Documents"),
-                    "winappdatalocal" => user.join("AppData/Local"),
-                    "winappdatalocallow" => user.join("AppData/LocalLow"),
-                    "winappdataroaming" => user.join("AppData/Roaming"),
-                    "winsavedgames" => user.join("Saved Games"),
-                    "winprogramdata" => prefix.join("drive_c/ProgramData"),
-                    _ => return None,
-                })
+                let windows = self.windows.as_ref()?;
+                match root.as_str() {
+                    "winmydocuments" => windows.documents.clone(),
+                    "winappdatalocal" => windows.local_app_data.clone(),
+                    "winappdatalocallow" => windows.local_low_app_data.clone(),
+                    "winappdataroaming" => windows.roaming_app_data.clone(),
+                    "winsavedgames" => windows.saved_games.clone(),
+                    "winprogramdata" => windows.program_data.clone(),
+                    _ => None,
+                }
             }
             Platform::Linux => match root.as_str() {
                 "linuxhome" => self.home.clone(),
@@ -140,6 +237,59 @@ impl Places {
         match self.platform {
             Platform::Windows => "Windows",
             Platform::Linux => "Linux",
+        }
+    }
+}
+
+/// The Windows folders the `Win...` roots are under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsUser {
+    /// The user's Documents folder.
+    pub documents: Option<PathBuf>,
+    /// The user's local application data folder.
+    pub local_app_data: Option<PathBuf>,
+    /// The user's low-integrity local application data folder.
+    pub local_low_app_data: Option<PathBuf>,
+    /// The user's roaming application data folder.
+    pub roaming_app_data: Option<PathBuf>,
+    /// The user's Saved Games folder.
+    pub saved_games: Option<PathBuf>,
+    /// The machine's ProgramData folder.
+    pub program_data: Option<PathBuf>,
+}
+
+impl WindowsUser {
+    /// The Wine user's folders in the Proton prefix `prefix` (`.../pfx`),
+    /// whether or not it exists yet.
+    pub fn in_prefix(prefix: &Path) -> WindowsUser {
+        let profile = prefix.join(PROTON_USER);
+        WindowsUser {
+            documents: Some(profile.join("Documents")),
+            local_app_data: Some(profile.join("AppData/Local")),
+            local_low_app_data: Some(profile.join("AppData/LocalLow")),
+            roaming_app_data: Some(profile.join("AppData/Roaming")),
+            saved_games: Some(profile.join("Saved Games")),
+            program_data: Some(prefix.join("drive_c/ProgramData")),
+        }
+    }
+
+    /// The native Windows known folders, including redirected user folders.
+    /// `None` outside Windows; an unavailable folder is left out by itself.
+    pub fn native() -> Option<WindowsUser> {
+        #[cfg(windows)]
+        {
+            Some(WindowsUser {
+                documents: known_folder(&DOCUMENTS),
+                local_app_data: known_folder(&LOCAL_APP_DATA),
+                local_low_app_data: known_folder(&LOCAL_APP_DATA_LOW),
+                roaming_app_data: known_folder(&ROAMING_APP_DATA),
+                saved_games: known_folder(&SAVED_GAMES),
+                program_data: known_folder(&PROGRAM_DATA),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            None
         }
     }
 }
@@ -484,7 +634,8 @@ mod tests {
             home: Some("/home/u".into()),
             xdg_data: Some("/home/u/.local/share".into()),
             xdg_config: Some("/home/u/.config".into()),
-            prefix: (platform == Platform::Windows).then(|| "/data/compatdata/10/pfx".into()),
+            windows: (platform == Platform::Windows)
+                .then(|| WindowsUser::in_prefix(Path::new("/data/compatdata/10/pfx"))),
             steamid: 76561197960265728 + 5,
         }
     }
@@ -517,6 +668,32 @@ mod tests {
             ("MacOS", true)
         );
         assert!(parse(&info(r#""appinfo" { "common" { "name" "X" } }"#)).is_empty());
+    }
+
+    #[test]
+    fn windows_roots_on_windows() {
+        let places = Places {
+            windows: Some(WindowsUser {
+                documents: Some("D:/Moved Documents".into()),
+                local_app_data: Some("C:/Users/u/AppData/Local".into()),
+                local_low_app_data: Some("C:/Users/u/AppData/LocalLow".into()),
+                roaming_app_data: Some("C:/Users/u/AppData/Roaming".into()),
+                saved_games: Some("D:/Moved Saved Games".into()),
+                program_data: Some("C:/ProgramData".into()),
+            }),
+            ..places(Platform::Windows)
+        };
+        let folders = parse(&info(BALATRO)).folders(&places);
+        assert_eq!(folders[0].dir, Path::new("C:/Users/u/AppData/Roaming/Balatro"));
+        assert_eq!(places.root_dir("WinMyDocuments"), Some("D:/Moved Documents".into()));
+        assert_eq!(places.root_dir("WinSavedGames"), Some("D:/Moved Saved Games".into()));
+        assert_eq!(places.root_dir("WinProgramData"), Some("C:/ProgramData".into()));
+        // Neither a prefix nor Windows: the Windows roots are left out.
+        let places = Places {
+            windows: None,
+            ..places
+        };
+        assert!(parse(&info(BALATRO)).folders(&places).is_empty());
     }
 
     #[test]
@@ -650,7 +827,7 @@ mod tests {
             std::fs::write(root.join(f), f).unwrap();
         }
         let places = Places {
-            prefix: Some(tmp.path().join("pfx")),
+            windows: Some(WindowsUser::in_prefix(&tmp.path().join("pfx"))),
             ..places(Platform::Windows)
         };
         let folders = parse(&info(BALATRO)).folders(&places);

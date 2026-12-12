@@ -133,6 +133,9 @@ pub struct File {
 pub struct SyncState {
     /// The cloud's change number the record is complete up to. 0 means never synced.
     pub change_number: u64,
+    /// The files the last complete sync covered. A different scope requires a
+    /// full changelist because earlier changes to excluded files were skipped.
+    pub scope: String,
     /// Unix seconds when the sync that saved the record began, before it
     /// looked at any file. A file whose modification time is this second or
     /// later may have been rewritten after it was read without its time
@@ -182,6 +185,7 @@ impl SyncState {
             .collect();
         SyncState {
             change_number: number(&root, "change_number").unwrap_or(0),
+            scope: root.get("scope").and_then(Vdf::as_str).unwrap_or_default().to_owned(),
             started: number(&root, "started").unwrap_or(0),
             files,
         }
@@ -212,6 +216,7 @@ impl SyncState {
             .collect();
         let root = Vdf::Map(vec![
             ("change_number".to_owned(), Vdf::Str(self.change_number.to_string())),
+            ("scope".to_owned(), Vdf::Str(self.scope.clone())),
             ("started".to_owned(), Vdf::Str(self.started.to_string())),
             ("files".to_owned(), Vdf::Map(files)),
         ]);
@@ -248,6 +253,19 @@ pub struct Changelist {
 }
 
 impl Changelist {
+    /// Marks recorded files outside this sync as ignored even when Steam's
+    /// delta omits them. An explicit current-platform change still wins.
+    fn ignore_outside(&mut self, record: &SyncState, platform: Platform, api_files: bool, folders: &[Folder]) {
+        self.files.extend(
+            record
+                .files
+                .values()
+                .filter(|file| !handles(&file.name, file.platforms, platform, api_files, folders))
+                .cloned()
+                .map(|file| (file, Listed::Ignored)),
+        );
+    }
+
     /// Reads Steam's reply for a game running as `platform`. Files saved
     /// through the API count only with `api_files`; Auto-Cloud files only
     /// when one of `folders` covers them.
@@ -267,12 +285,7 @@ impl Changelist {
                     .map_or("", String::as_str);
                 let name = format!("{prefix}{}", f.file_name());
                 let platforms = f.platforms_to_sync.filter(|&p| p != 0).unwrap_or(PLATFORM_ALL);
-                let handled = if auto_cloud::is_auto_cloud(&name) {
-                    auto_cloud::locate(folders, &name).is_some()
-                } else {
-                    api_files
-                };
-                let listed = if !handled || platforms & platform.bit() == 0 || key(&name).is_none() {
+                let listed = if !handles(&name, platforms, platform, api_files, folders) || key(&name).is_none() {
                     Listed::Ignored
                 } else {
                     match f.persist_state() {
@@ -298,6 +311,37 @@ impl Changelist {
             files,
         }
     }
+}
+
+/// Whether a sync on `platform` of API files (with `api_files`) and of the
+/// Auto-Cloud files in `folders` takes in the cloud file `name`.
+fn handles(name: &str, platforms: u32, platform: Platform, api_files: bool, folders: &[Folder]) -> bool {
+    if platforms & platform.bit() == 0 {
+        return false;
+    }
+    if auto_cloud::is_auto_cloud(name) {
+        auto_cloud::locate(folders, name).is_some()
+    } else {
+        api_files
+    }
+}
+
+/// A stable marker for the local files this sync can reach. It changes when
+/// a later sync needs the full cloud list to include formerly skipped files.
+fn scope(platform: Platform, api_files: bool, folders: &[Folder]) -> String {
+    let mut hash = Sha1::new();
+    hash.update(platform.bit().to_le_bytes());
+    hash.update([u8::from(api_files)]);
+    hash.update((folders.len() as u64).to_le_bytes());
+    for folder in folders {
+        let dir = folder.dir.to_string_lossy();
+        for field in [folder.cloud_prefix.as_str(), folder.pattern.as_str(), dir.as_ref()] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+        hash.update([u8::from(folder.recursive)]);
+    }
+    to_hex(&hash.finalize())
 }
 
 /// A file to copy from one side to the other.
@@ -750,7 +794,14 @@ pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error>
         })
         .await??
     };
-    let changes = changelist(ctx, record.change_number).await?;
+    let target_scope = scope(ctx.platform, ctx.api_files, ctx.auto_cloud);
+    let since = if record.scope == target_scope {
+        record.change_number
+    } else {
+        0
+    };
+    let mut changes = changelist(ctx, since).await?;
+    changes.ignore_outside(&record, ctx.platform, ctx.api_files, ctx.auto_cloud);
     let mut plan = plan(&record, &local, &changes);
     if ctx.launching {
         plan.restore_auto_cloud(&record);
@@ -794,6 +845,7 @@ pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error>
     // record only moves on when every download and local delete went through.
     if result.is_ok() {
         record.change_number = changes.change_number;
+        record.scope = target_scope;
     }
     let saved = {
         let record = record.clone();
@@ -1479,6 +1531,7 @@ mod tests {
     fn record(files: &[File]) -> SyncState {
         SyncState {
             change_number: 5,
+            scope: String::new(),
             started: 200,
             files: by_key(files),
         }
@@ -1519,7 +1572,8 @@ mod tests {
             platforms: Platform::Linux.bit(),
             ..file("dir\\b.sav", "b")
         };
-        let state = record(&[file("a \"quoted\" name.sav", "a"), linux_only]);
+        let mut state = record(&[file("a \"quoted\" name.sav", "a"), linux_only]);
+        state.scope = "scope from the last sync".to_owned();
         state.save_to(&path).unwrap();
         assert!(!path.with_extension("tmp").exists());
         assert_eq!(SyncState::load_from(&path), state);
@@ -1634,7 +1688,7 @@ mod tests {
             home: None,
             xdg_data: None,
             xdg_config: None,
-            prefix: Some(pfx.to_path_buf()),
+            windows: Some(auto_cloud::WindowsUser::in_prefix(pfx)),
             steamid: 0,
         })
     }
@@ -1658,6 +1712,74 @@ mod tests {
         p.restore_auto_cloud(&base);
         assert!(p.conflicts.is_empty());
         assert_eq!(p.download, [transfer(&newer.name, &newer.name, &newer)]);
+    }
+
+    #[test]
+    fn files_outside_the_sync_are_not_planned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = my_game(&tmp.path().join("pfx"));
+        let auto = file("%WinMyDocuments%My Game/auto.sav", "kept");
+        let api = file("api.sav", "kept");
+        let elsewhere = file("%WinAppDataRoaming%Other/x.sav", "kept");
+        let base = record(&[auto.clone(), api.clone(), elsewhere.clone()]);
+        let nothing_new = Changelist {
+            change_number: 9,
+            delta: true,
+            files: vec![],
+        };
+        // Synced through the shim before; now only Auto-Cloud files, and
+        // `auto.sav` is unchanged here.
+        let local = by_key(std::slice::from_ref(&auto));
+        let mut changes = nothing_new.clone();
+        changes.ignore_outside(&base, Platform::Windows, false, &folders);
+        let p = plan(&base, &local, &changes);
+        assert!(p.is_empty(), "{p:?}");
+        assert!(p.forget.is_empty());
+
+        // With the API files back in the sync, their entry is planned again.
+        let mut changes = nothing_new.clone();
+        changes.ignore_outside(&base, Platform::Windows, true, &folders);
+        let p = plan(&base, &local, &changes);
+        assert_eq!(p.delete_cloud, ["api.sav"]);
+
+        // A delta also omits unchanged files from other platforms.
+        let windows_only = File {
+            platforms: Platform::Windows.bit(),
+            ..file("windows.sav", "kept")
+        };
+        let base = record(std::slice::from_ref(&windows_only));
+        let local = by_key(std::slice::from_ref(&windows_only));
+        let mut changes = nothing_new;
+        changes.ignore_outside(&base, Platform::Linux, true, &[]);
+        assert!(plan(&base, &local, &changes).is_empty());
+        assert_eq!(base.files.len(), 1, "the out-of-scope record remains available");
+
+        let linux_copy = File {
+            platforms: Platform::Linux.bit(),
+            ..file("windows.sav", "new")
+        };
+        let mut changes = Changelist {
+            files: vec![(linux_copy.clone(), Listed::Present)],
+            ..changes
+        };
+        changes.ignore_outside(&base, Platform::Linux, true, &[]);
+        assert_eq!(plan(&base, &local, &changes).download.len(), 1);
+    }
+
+    #[test]
+    fn scope_changes_when_the_files_a_sync_can_reach_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = my_game(&tmp.path().join("pfx"));
+        let original = scope(Platform::Windows, false, &folders);
+        assert_eq!(original, scope(Platform::Windows, false, &folders));
+        assert_ne!(original, scope(Platform::Windows, true, &folders));
+        assert_ne!(original, scope(Platform::Linux, false, &folders));
+        let mut changed = folders.clone();
+        changed[0].pattern = "*.sav".into();
+        assert_ne!(original, scope(Platform::Windows, false, &changed));
+        changed[0].pattern = folders[0].pattern.clone();
+        changed[0].dir = tmp.path().join("other");
+        assert_ne!(original, scope(Platform::Windows, false, &changed));
     }
 
     #[test]
