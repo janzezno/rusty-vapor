@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Games whose depot leaves the executable flag off a program that a launch
+  script runs, such as Satisfactory Modeler, no longer fail with exit status
+  126. Installed files are now all executable, as in the official client.
 - A game that connected to `libsteamclient.so` just as its stats arrived
   could get `UserStatsReceived_t` twice.
 - A chat message with tags nested thousands deep crashed rusty-vapor. Tags

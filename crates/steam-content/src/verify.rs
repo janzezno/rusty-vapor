@@ -234,7 +234,6 @@ pub fn repair_plan(manifest: &Manifest, damaged: &BTreeMap<usize, Vec<usize>>) -
             index,
             path,
             size: file.size,
-            executable: file.is_executable(),
             parts,
         });
     }

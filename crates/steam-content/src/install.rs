@@ -57,7 +57,6 @@ pub struct FilePlan {
     pub index: usize,
     pub path: PathBuf,
     pub size: u64,
-    pub executable: bool,
     pub parts: Vec<Part>,
 }
 
@@ -148,7 +147,6 @@ pub fn plan(old: Option<&Manifest>, new: &Manifest, done: &HashSet<usize>) -> Re
             index,
             path,
             size: file.size,
-            executable: file.is_executable(),
             parts,
         });
     }
@@ -257,7 +255,7 @@ pub async fn run(
     // size (DepotDownloader sets the length the same way), which is also the
     // length `verify::check` expects.
     for (i, file) in files.iter().enumerate().filter(|(_, f)| f.parts.is_empty()) {
-        let (root, path, executable, size) = (root.clone(), file.path.clone(), file.executable, file.size);
+        let (root, path, size) = (root.clone(), file.path.clone(), file.size);
         blocking(move || {
             let target = safe_file(&root, &path, true, true)?;
             let part = part_path(&target);
@@ -265,7 +263,7 @@ pub async fn run(
             if replace {
                 clear_wrong_kind(&root, &path, false)?;
             }
-            finish_file(&target, &part, executable)
+            finish_file(&target, &part)
         })
         .await?;
         file_done(files[i].index);
@@ -322,14 +320,14 @@ pub async fn run(
 
         remaining[i] -= 1;
         if remaining[i] == 0 {
-            let (part, executable) = (part_path(&target), file.executable);
+            let part = part_path(&target);
             let (root, path) = (root.clone(), file.path.clone());
             blocking(move || {
                 let target = safe_file(&root, &path, false, true)?;
                 if replace {
                     clear_wrong_kind(&root, &path, false)?;
                 }
-                finish_file(&target, &part, executable)
+                finish_file(&target, &part)
             })
             .await?;
             file_done(file.index);
@@ -538,15 +536,16 @@ fn open_part(part: &Path, size: u64) -> io::Result<std::fs::File> {
     Ok(f)
 }
 
-fn finish_file(target: &Path, part: &Path, executable: bool) -> io::Result<()> {
+/// Moves a finished download into place. On Unix every file gets mode 755,
+/// whatever the manifest's executable flag says: the official client does
+/// the same, and some manifests leave the flag off programs that a launch
+/// script runs (Satisfactory Modeler's `bin/satisfactory_modeler`).
+fn finish_file(target: &Path, part: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = if executable { 0o755 } else { 0o644 };
-        open_existing(part, true)?.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        open_existing(part, true)?.set_permissions(std::fs::Permissions::from_mode(0o755))?;
     }
-    #[cfg(not(unix))]
-    let _ = executable;
     std::fs::rename(part, target)
 }
 
@@ -632,7 +631,6 @@ mod tests {
         assert_eq!(p.dirs, [PathBuf::from("data")]);
         assert_eq!(p.files.len(), 2);
         assert_eq!(p.files[0].path, Path::new("bin").join("game"));
-        assert!(p.files[0].executable);
         assert!(p.files[0].parts.iter().all(|p| matches!(p, Part::Download(_))));
         assert!(p.files[1].parts.is_empty());
         assert_eq!((p.total_bytes(), p.download_bytes()), (15, 15));
@@ -857,5 +855,17 @@ mod tests {
         assert_eq!(progress.load(Ordering::Relaxed), total);
         done.sort();
         assert_eq!(done, [0, 1]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finished_files_are_all_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (part, target) = (dir.path().join("a.part"), dir.path().join("a"));
+        std::fs::write(&part, b"x").unwrap();
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600)).unwrap();
+        finish_file(&target, &part).unwrap();
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
     }
 }
