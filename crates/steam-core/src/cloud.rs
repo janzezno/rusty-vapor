@@ -1,10 +1,12 @@
 //! Steam Cloud: keeps a game's `remote/` files in step with the account's cloud.
 //!
 //! Games write their Cloud files through the shim's `ISteamRemoteStorage`
-//! into `<userdata>/<account id>/<appid>/remote/`. [`sync`] compares that
-//! folder with the cloud's file list and moves what changed, in either
-//! direction. Call it before a game starts and after it exits, never while
-//! it runs: a file the game writes during a sync may be read half-written.
+//! into `<userdata>/<account id>/<appid>/remote/`, and Auto-Cloud files
+//! (names starting with a `%root%`) wherever their app info's rules say: see
+//! [`crate::auto_cloud`]. [`sync`] compares those files with the cloud's file
+//! list and moves what changed, in either direction. Call it before a game
+//! starts and after it exits, never while it runs: a file the game writes
+//! during a sync may be read half-written.
 //!
 //! What was last the same on both sides is kept in `cloud.vdf` next to
 //! `remote/`: the cloud's change number and each file's SHA-1. A file that
@@ -12,8 +14,8 @@
 //! both is a [`Conflict`]: nothing happens to the app's files until the player
 //! picks a [`Side`].
 //!
-//! Not handled here: Auto-Cloud files (names starting with a `%root%`) and
-//! encrypted files, which stop the sync with [`Error::Encrypted`].
+//! Not handled here: encrypted files, which stop the sync with
+//! [`Error::Encrypted`].
 //!
 //! The protocol is the `Cloud` unified service, as the current Steam client
 //! uses it. File bodies go over HTTP to the hosts Steam names, with headers it
@@ -40,6 +42,7 @@ use steam_proto::{
     ClientCloudFileUploadBlockDetails, ECloudPendingRemoteOperation, ECloudStoragePersistState,
 };
 
+use crate::auto_cloud::{self, Folder};
 use crate::vdf::{self, Vdf};
 
 /// The sync record's file name, next to `remote/`.
@@ -130,6 +133,9 @@ pub struct File {
 pub struct SyncState {
     /// The cloud's change number the record is complete up to. 0 means never synced.
     pub change_number: u64,
+    /// The files the last complete sync covered. A different scope requires a
+    /// full changelist because earlier changes to excluded files were skipped.
+    pub scope: String,
     /// Unix seconds when the sync that saved the record began, before it
     /// looked at any file. A file whose modification time is this second or
     /// later may have been rewritten after it was read without its time
@@ -179,6 +185,7 @@ impl SyncState {
             .collect();
         SyncState {
             change_number: number(&root, "change_number").unwrap_or(0),
+            scope: root.get("scope").and_then(Vdf::as_str).unwrap_or_default().to_owned(),
             started: number(&root, "started").unwrap_or(0),
             files,
         }
@@ -209,6 +216,7 @@ impl SyncState {
             .collect();
         let root = Vdf::Map(vec![
             ("change_number".to_owned(), Vdf::Str(self.change_number.to_string())),
+            ("scope".to_owned(), Vdf::Str(self.scope.clone())),
             ("started".to_owned(), Vdf::Str(self.started.to_string())),
             ("files".to_owned(), Vdf::Map(files)),
         ]);
@@ -225,8 +233,9 @@ pub enum Listed {
     Present,
     /// The file was deleted from the cloud.
     Deleted,
-    /// Not for this sync: an Auto-Cloud file, another platform's, forgotten,
-    /// or with a name that can't be a path. Neither side's copy is touched
+    /// Not for this sync: an Auto-Cloud file no rule here covers, an API file
+    /// of a game that doesn't save through the API here, another platform's,
+    /// forgotten, or with a name that can't be a path. Neither side's copy is touched
     /// and its record entry is kept as is.
     Ignored,
 }
@@ -244,8 +253,28 @@ pub struct Changelist {
 }
 
 impl Changelist {
-    /// Reads Steam's reply for a game running as `platform`.
-    pub fn from_response(reply: &CCloudGetAppFileChangelistResponse, platform: Platform) -> Self {
+    /// Marks recorded files outside this sync as ignored even when Steam's
+    /// delta omits them. An explicit current-platform change still wins.
+    fn ignore_outside(&mut self, record: &SyncState, platform: Platform, api_files: bool, folders: &[Folder]) {
+        self.files.extend(
+            record
+                .files
+                .values()
+                .filter(|file| !handles(&file.name, file.platforms, platform, api_files, folders))
+                .cloned()
+                .map(|file| (file, Listed::Ignored)),
+        );
+    }
+
+    /// Reads Steam's reply for a game running as `platform`. Files saved
+    /// through the API count only with `api_files`; Auto-Cloud files only
+    /// when one of `folders` covers them.
+    pub fn from_response(
+        reply: &CCloudGetAppFileChangelistResponse,
+        platform: Platform,
+        api_files: bool,
+        folders: &[Folder],
+    ) -> Self {
         let files = reply
             .files
             .iter()
@@ -256,7 +285,7 @@ impl Changelist {
                     .map_or("", String::as_str);
                 let name = format!("{prefix}{}", f.file_name());
                 let platforms = f.platforms_to_sync.filter(|&p| p != 0).unwrap_or(PLATFORM_ALL);
-                let listed = if name.starts_with('%') || platforms & platform.bit() == 0 || key(&name).is_none() {
+                let listed = if !handles(&name, platforms, platform, api_files, folders) || key(&name).is_none() {
                     Listed::Ignored
                 } else {
                     match f.persist_state() {
@@ -282,6 +311,37 @@ impl Changelist {
             files,
         }
     }
+}
+
+/// Whether a sync on `platform` of API files (with `api_files`) and of the
+/// Auto-Cloud files in `folders` takes in the cloud file `name`.
+fn handles(name: &str, platforms: u32, platform: Platform, api_files: bool, folders: &[Folder]) -> bool {
+    if platforms & platform.bit() == 0 {
+        return false;
+    }
+    if auto_cloud::is_auto_cloud(name) {
+        auto_cloud::locate(folders, name).is_some()
+    } else {
+        api_files
+    }
+}
+
+/// A stable marker for the local files this sync can reach. It changes when
+/// a later sync needs the full cloud list to include formerly skipped files.
+fn scope(platform: Platform, api_files: bool, folders: &[Folder]) -> String {
+    let mut hash = Sha1::new();
+    hash.update(platform.bit().to_le_bytes());
+    hash.update([u8::from(api_files)]);
+    hash.update((folders.len() as u64).to_le_bytes());
+    for folder in folders {
+        let dir = folder.dir.to_string_lossy();
+        for field in [folder.cloud_prefix.as_str(), folder.pattern.as_str(), dir.as_ref()] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field.as_bytes());
+        }
+        hash.update([u8::from(folder.recursive)]);
+    }
+    to_hex(&hash.finalize())
 }
 
 /// A file to copy from one side to the other.
@@ -365,6 +425,46 @@ impl Plan {
                 }),
                 (Side::Cloud, _, None) => self.delete_local.push(local_name),
             }
+        }
+    }
+
+    /// Before a game starts, an Auto-Cloud file missing here is brought back
+    /// from the cloud instead of being deleted there. `record` is the one
+    /// the plan was made from.
+    ///
+    /// Those files live in folders rusty-vapor doesn't own: a Wine prefix
+    /// that was deleted, or a reinstall, empties them between plays. A save
+    /// the game deletes is gone by the time it exits, and the sync after the
+    /// exit deletes it from the cloud.
+    pub fn restore_auto_cloud(&mut self, record: &SyncState) {
+        let restored: Vec<Transfer> = self
+            .delete_cloud
+            .extract_if(.., |name| auto_cloud::is_auto_cloud(name))
+            .filter_map(|name| {
+                // Planned as a cloud delete only when the cloud still has the
+                // recorded copy, so that copy is what is downloaded.
+                let file = record.files.get(&key(&name)?)?.clone();
+                Some(Transfer {
+                    local_name: name.clone(),
+                    cloud_name: name,
+                    file,
+                })
+            })
+            .collect();
+        self.download.extend(restored);
+        let missing: Vec<Conflict> = self
+            .conflicts
+            .extract_if(.., |c| {
+                c.local.is_none() && c.cloud.as_ref().is_some_and(|f| auto_cloud::is_auto_cloud(&f.name))
+            })
+            .collect();
+        for Conflict { cloud, .. } in missing {
+            let file = cloud.expect("kept only with a cloud copy");
+            self.download.push(Transfer {
+                local_name: file.name.clone(),
+                cloud_name: file.name.clone(),
+                file,
+            });
         }
     }
 }
@@ -513,25 +613,7 @@ pub fn scan(remote: &Path, record: &SyncState) -> io::Result<BTreeMap<String, Fi
                 continue;
             }
             let Some(k) = key(&name) else { continue };
-            let meta = entry.metadata()?;
-            let time = mtime(&meta);
-            // Times are whole seconds: a same-size rewrite in the second the
-            // file was last read would look unchanged, so those are read again.
-            let file = match record.files.get(&k) {
-                Some(known) if known.size == meta.len() && known.time == time && time < record.started => {
-                    File { name, ..known.clone() }
-                }
-                _ => {
-                    let (sha, size) = hash_file(&entry.path())?;
-                    File {
-                        name,
-                        sha,
-                        size,
-                        time,
-                        platforms: PLATFORM_ALL,
-                    }
-                }
-            };
+            let file = local_file(record, &k, name, &entry.path())?;
             out.insert(k, file);
         }
         Ok(())
@@ -539,6 +621,49 @@ pub fn scan(remote: &Path, record: &SyncState) -> io::Result<BTreeMap<String, Fi
     let mut out = BTreeMap::new();
     walk(remote, "", record, &mut out)?;
     Ok(out)
+}
+
+/// The Auto-Cloud files in `folders`, by [`key`], read as [`scan`] reads
+/// `remote/`. Each file is found once, under the first folder that covers it.
+///
+/// # Errors
+/// When a folder or file can't be read; a missing folder is no files.
+pub fn scan_auto_cloud(folders: &[Folder], record: &SyncState) -> io::Result<BTreeMap<String, File>> {
+    let mut out = BTreeMap::new();
+    for folder in folders {
+        for (name, path) in auto_cloud::list(folder)? {
+            let Some(k) = key(&name) else { continue };
+            if let std::collections::btree_map::Entry::Vacant(slot) = out.entry(k) {
+                let file = local_file(record, slot.key(), name, &path)?;
+                slot.insert(file);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The file at `path`, named `name` with key `k`: the record's SHA-1 if
+/// its size and time say it is unchanged, else read.
+fn local_file(record: &SyncState, k: &str, name: String, path: &Path) -> io::Result<File> {
+    let meta = fs::metadata(path)?;
+    let time = mtime(&meta);
+    // Times are whole seconds: a same-size rewrite in the second the
+    // file was last read would look unchanged, so those are read again.
+    Ok(match record.files.get(k) {
+        Some(known) if known.size == meta.len() && known.time == time && time < record.started => {
+            File { name, ..known.clone() }
+        }
+        _ => {
+            let (sha, size) = hash_file(path)?;
+            File {
+                name,
+                sha,
+                size,
+                time,
+                platforms: PLATFORM_ALL,
+            }
+        }
+    })
 }
 
 fn mtime(meta: &fs::Metadata) -> u64 {
@@ -595,6 +720,14 @@ pub struct Ctx<'a> {
     pub app_dir: &'a Path,
     /// The platform the game runs as here.
     pub platform: Platform,
+    /// Whether the game saves through the shim's `ISteamRemoteStorage` here,
+    /// so `remote/` is synced. Without, the cloud's API files are left alone.
+    pub api_files: bool,
+    /// Where the game's Auto-Cloud files are here; empty for none.
+    pub auto_cloud: &'a [Folder],
+    /// Whether the game starts after this sync, rather than having exited:
+    /// see [`Plan::restore_auto_cloud`].
+    pub launching: bool,
     /// This install's [`client_id`].
     pub client_id: u64,
     /// The name other machines see for this one.
@@ -642,6 +775,7 @@ pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error>
     let remote = ctx.app_dir.join("remote");
     let (mut record, local) = {
         let (state_path, remote) = (state_path.clone(), remote.clone());
+        let (api_files, folders) = (ctx.api_files, ctx.auto_cloud.to_vec());
         blocking(move || {
             let mut record = SyncState::load_from(&state_path);
             // Taken before the scan, so a file rewritten after being read has
@@ -649,14 +783,29 @@ pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error>
             let started = std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            let local = scan(&remote, &record)?;
+            let mut local = if api_files {
+                scan(&remote, &record)?
+            } else {
+                BTreeMap::new()
+            };
+            local.extend(scan_auto_cloud(&folders, &record)?);
             record.started = started;
             Ok::<_, io::Error>((record, local))
         })
         .await??
     };
-    let changes = changelist(ctx, record.change_number).await?;
+    let target_scope = scope(ctx.platform, ctx.api_files, ctx.auto_cloud);
+    let since = if record.scope == target_scope {
+        record.change_number
+    } else {
+        0
+    };
+    let mut changes = changelist(ctx, since).await?;
+    changes.ignore_outside(&record, ctx.platform, ctx.api_files, ctx.auto_cloud);
     let mut plan = plan(&record, &local, &changes);
+    if ctx.launching {
+        plan.restore_auto_cloud(&record);
+    }
     let mut resolved = None;
     if !plan.conflicts.is_empty() {
         let Some(side) = choice else {
@@ -686,11 +835,17 @@ pub async fn sync(ctx: &Ctx<'_>, choice: Option<Side>) -> Result<Outcome, Error>
         record.files.remove(&k);
     }
     let mut report = Report::default();
-    let result = apply(ctx, &plan, &remote, &mut record, &mut report).await;
+    let disk = Disk {
+        app_dir: ctx.app_dir.to_path_buf(),
+        remote,
+        folders: ctx.auto_cloud,
+    };
+    let result = apply(ctx, &plan, &disk, &mut record, &mut report).await;
     // A file not brought down would be missed by the next delta list, so the
     // record only moves on when every download and local delete went through.
     if result.is_ok() {
         record.change_number = changes.change_number;
+        record.scope = target_scope;
     }
     let saved = {
         let record = record.clone();
@@ -723,24 +878,25 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 async fn apply(
     ctx: &Ctx<'_>,
     plan: &Plan,
-    remote: &Path,
+    disk: &Disk<'_>,
     record: &mut SyncState,
     report: &mut Report,
 ) -> Result<(), Error> {
     for copy in &plan.download {
-        let written = download(ctx, copy, remote).await?;
+        let written = download(ctx, copy, disk).await?;
         record
             .files
             .insert(key(&written.name).expect("names in a plan have keys"), written);
         report.downloaded += 1;
     }
     for name in &plan.delete_local {
-        delete_local(remote, name)?;
+        let spot = disk.spot(name)?;
+        blocking(move || spot.delete()).await??;
         record.files.remove(&key(name).expect("names in a plan have keys"));
         report.deleted_local += 1;
     }
     if !plan.upload.is_empty() || !plan.delete_cloud.is_empty() {
-        upload(ctx, plan, remote, record, report).await?;
+        upload(ctx, plan, disk, record, report).await?;
     }
     Ok(())
 }
@@ -757,11 +913,18 @@ async fn changelist(ctx: &Ctx<'_>, since: u64) -> Result<Changelist, Error> {
             },
         )
         .await?;
-    Ok(Changelist::from_response(&reply, ctx.platform))
+    Ok(Changelist::from_response(
+        &reply,
+        ctx.platform,
+        ctx.api_files,
+        ctx.auto_cloud,
+    ))
 }
 
-/// Brings `copy` down into `remote/` and returns it as it now is there.
-async fn download(ctx: &Ctx<'_>, copy: &Transfer, remote: &Path) -> Result<File, Error> {
+/// Brings `copy` down to its place on disk and returns it as it now is there.
+async fn download(ctx: &Ctx<'_>, copy: &Transfer, disk: &Disk<'_>) -> Result<File, Error> {
+    // Looked up first: a name with no place here is not worth fetching.
+    let spot = disk.spot(&copy.local_name)?;
     let reply: CCloudClientFileDownloadResponse = ctx
         .conn
         .call_service(
@@ -807,9 +970,8 @@ async fn download(ctx: &Ctx<'_>, copy: &Transfer, remote: &Path) -> Result<File,
     if sha1(&data) != copy.file.sha {
         return Err(Error::BadData("a downloaded file does not match its checksum"));
     }
-    let (app_dir, remote) = (ctx.app_dir.to_path_buf(), remote.to_path_buf());
     let (name, time) = (copy.local_name.clone(), copy.file.time);
-    let written = blocking(move || write_file(&app_dir, &remote, &name, &data, time)).await??;
+    let written = blocking(move || spot.write(&name, &data, time)).await??;
     Ok(File {
         platforms: copy.file.platforms,
         ..written
@@ -844,63 +1006,174 @@ fn url(host: &str, path: &str, https: bool) -> Option<String> {
     Some(format!("{scheme}://{host}{slash}{path}"))
 }
 
+/// Where a sync's files are on disk.
+struct Disk<'a> {
+    /// `<userdata>/<account id>/<appid>`.
+    app_dir: PathBuf,
+    /// `remote/` in `app_dir`.
+    remote: PathBuf,
+    /// The game's Auto-Cloud folders here.
+    folders: &'a [Folder],
+}
+
+impl Disk<'_> {
+    /// Where the file `name` belongs. Works nothing out on disk yet.
+    fn spot(&self, name: &str) -> io::Result<Spot> {
+        if !auto_cloud::is_auto_cloud(name) {
+            return Ok(Spot::Remote {
+                app_dir: self.app_dir.clone(),
+                remote: self.remote.clone(),
+                name: name.to_owned(),
+            });
+        }
+        // Plans only hold Auto-Cloud names that a folder covers.
+        let (folder, rel) = auto_cloud::locate(self.folders, name).ok_or_else(|| unsafe_name(name))?;
+        Ok(Spot::Folder {
+            dir: folder.dir.clone(),
+            rel,
+            name: name.to_owned(),
+        })
+    }
+}
+
+/// One file's place on disk.
+enum Spot {
+    /// `name` in `remote/`.
+    Remote {
+        app_dir: PathBuf,
+        remote: PathBuf,
+        name: String,
+    },
+    /// `rel` under an Auto-Cloud folder `dir`; `name` is its cloud name.
+    Folder { dir: PathBuf, rel: PathBuf, name: String },
+}
+
+impl Spot {
+    /// The file's path, if no part of it below its folder is a symlink.
+    fn path(&self) -> io::Result<PathBuf> {
+        match self {
+            Spot::Remote { remote, name, .. } => local_path(remote, name),
+            Spot::Folder { dir, rel, name } => inside(dir, rel, name),
+        }
+    }
+
+    /// Puts `data` in place whole as the file `name`, dated `time`; see [`write_file`].
+    fn write(&self, name: &str, data: &[u8], time: u64) -> io::Result<File> {
+        match self {
+            Spot::Remote { app_dir, remote, .. } => write_file(app_dir, remote, name, data, time),
+            Spot::Folder { .. } => {
+                let path = self.path()?;
+                let parent = path.parent().ok_or_else(|| unsafe_name(name))?;
+                fs::create_dir_all(parent)?;
+                // Beside the file, as the folder may be on another disk than
+                // rusty-vapor's data; `auto_cloud::list` never picks it up.
+                let tmp = parent.join(format!("{}{}", auto_cloud::PARTIAL_PREFIX, unique()));
+                let time = put_whole(&tmp, &path, name, data, time)?;
+                Ok(File {
+                    name: name.to_owned(),
+                    sha: sha1(data),
+                    size: data.len() as u64,
+                    time,
+                    platforms: PLATFORM_ALL,
+                })
+            }
+        }
+    }
+
+    /// Deletes the file; a missing one is no error. Folders left empty go too
+    /// in `remote/`, but not in an Auto-Cloud folder, which the game owns.
+    fn delete(&self) -> io::Result<()> {
+        match self {
+            Spot::Remote { remote, name, .. } => delete_local(remote, name),
+            Spot::Folder { .. } => match fs::remove_file(self.path()?) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            },
+        }
+    }
+}
+
+fn unsafe_name(name: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("unsafe Cloud file name {name:?}"))
+}
+
 /// The file `name` in `remote/`, if the name is safe and no part of the path
 /// is a symlink (which could lead out of the folder).
 fn local_path(remote: &Path, name: &str) -> io::Result<PathBuf> {
-    let unsafe_name = || io::Error::new(io::ErrorKind::InvalidInput, format!("unsafe Cloud file name {name:?}"));
-    let rel = relative(name).ok_or_else(unsafe_name)?;
-    let mut at = remote.to_path_buf();
+    let rel = relative(name).ok_or_else(|| unsafe_name(name))?;
+    inside(remote, &rel, name)
+}
+
+/// `base` joined with `rel`, if no part added is a symlink, which could lead
+/// out of `base`. `name` is for the error.
+fn inside(base: &Path, rel: &Path, name: &str) -> io::Result<PathBuf> {
+    let mut at = base.to_path_buf();
     for part in rel.components() {
+        if !matches!(part, std::path::Component::Normal(_)) {
+            return Err(unsafe_name(name));
+        }
         at.push(part);
         if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(unsafe_name());
+            return Err(unsafe_name(name));
         }
     }
     Ok(at)
+}
+
+/// A name for a temporary file no other write in this run uses, so a file
+/// left by a crash is never written through.
+fn unique() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}-download-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// Puts `data` in place whole, through `remote-partial/` beside `remote/` as
 /// the shim does, and dates it `time`. Returns the file as recorded, for
 /// all platforms.
 fn write_file(app_dir: &Path, remote: &Path, name: &str, data: &[u8], time: u64) -> io::Result<File> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = local_path(remote, name)?;
-    // A rename onto a folder fails with an error that names neither file.
-    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("the Cloud file {name:?} has the name of a folder in remote/"),
-        ));
-    }
     let partial = app_dir.join("remote-partial");
     fs::create_dir_all(&partial)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    // Unique per write, so a file left by a crash is never written through.
-    let tmp = partial.join(format!(
-        "{}-download-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = (|| -> io::Result<u64> {
-        let mut file = fs::File::create(&tmp)?;
-        io::Write::write_all(&mut file, data)?;
-        file.set_modified(UNIX_EPOCH + Duration::from_secs(time))?;
-        file.sync_all()?;
-        fs::rename(&tmp, &path)?;
-        Ok(mtime(&fs::metadata(&path)?))
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    let time = put_whole(&partial.join(unique()), &path, name, data, time)?;
     Ok(File {
         name: name.to_owned(),
         sha: sha1(data),
         size: data.len() as u64,
-        time: written?,
+        time,
         platforms: PLATFORM_ALL,
     })
+}
+
+/// Writes `data` to `tmp`, dates it `time` and renames it onto `path`, so
+/// `path` is never half-written. Returns its time as the disk keeps it.
+/// `name` is for the error when `path` is a folder.
+fn put_whole(tmp: &Path, path: &Path, name: &str, data: &[u8], time: u64) -> io::Result<u64> {
+    // A rename onto a folder fails with an error that names neither file.
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("the Cloud file {name:?} has the name of a folder"),
+        ));
+    }
+    let written = (|| -> io::Result<u64> {
+        let mut file = fs::File::create(tmp)?;
+        io::Write::write_all(&mut file, data)?;
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(time))?;
+        file.sync_all()?;
+        fs::rename(tmp, path)?;
+        Ok(mtime(&fs::metadata(path)?))
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    written
 }
 
 /// Deletes `name` from `remote/`, then each folder above it that is left
@@ -928,7 +1201,7 @@ fn delete_local(remote: &Path, name: &str) -> io::Result<()> {
 async fn upload(
     ctx: &Ctx<'_>,
     plan: &Plan,
-    remote: &Path,
+    disk: &Disk<'_>,
     record: &mut SyncState,
     report: &mut Report,
 ) -> Result<(), Error> {
@@ -947,7 +1220,7 @@ async fn upload(
         )
         .await?;
     let batch_id = batch.batch_id();
-    let result = upload_files(ctx, plan, remote, batch_id).await;
+    let result = upload_files(ctx, plan, disk, batch_id).await;
     let finished: Result<CCloudCompleteAppUploadBatchResponse, _> = ctx
         .conn
         .call_service(
@@ -984,13 +1257,14 @@ async fn upload(
 async fn upload_files(
     ctx: &Ctx<'_>,
     plan: &Plan,
-    remote: &Path,
+    disk: &Disk<'_>,
     batch_id: u64,
 ) -> Result<Vec<(String, Option<File>)>, Error> {
     let mut done = Vec::with_capacity(plan.upload.len() + plan.delete_cloud.len());
     for copy in &plan.upload {
-        let path = local_path(remote, &copy.local_name)?;
+        let spot = disk.spot(&copy.local_name)?;
         let (data, time) = blocking(move || {
+            let path = spot.path()?;
             let data = fs::read(&path)?;
             Ok::<_, io::Error>((data, mtime(&fs::metadata(&path)?)))
         })
@@ -1257,6 +1531,7 @@ mod tests {
     fn record(files: &[File]) -> SyncState {
         SyncState {
             change_number: 5,
+            scope: String::new(),
             started: 200,
             files: by_key(files),
         }
@@ -1297,7 +1572,8 @@ mod tests {
             platforms: Platform::Linux.bit(),
             ..file("dir\\b.sav", "b")
         };
-        let state = record(&[file("a \"quoted\" name.sav", "a"), linux_only]);
+        let mut state = record(&[file("a \"quoted\" name.sav", "a"), linux_only]);
+        state.scope = "scope from the last sync".to_owned();
         state.save_to(&path).unwrap();
         assert!(!path.with_extension("tmp").exists());
         assert_eq!(SyncState::load_from(&path), state);
@@ -1364,7 +1640,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let list = Changelist::from_response(&reply, Platform::Linux);
+        let list = Changelist::from_response(&reply, Platform::Linux, true, &[]);
         assert_eq!((list.change_number, list.delta), (42, true));
         let seen: Vec<_> = list.files.iter().map(|(f, l)| (f.name.as_str(), *l)).collect();
         assert_eq!(
@@ -1387,8 +1663,165 @@ mod tests {
         );
         assert_eq!(list.files[0].0.sha, sha1(b"plain.sav"));
         assert_eq!((list.files[0].0.size, list.files[0].0.time), (12, 1_700_000_000));
-        let windows = Changelist::from_response(&reply, Platform::Windows);
+        let windows = Changelist::from_response(&reply, Platform::Windows, true, &[]);
         assert_eq!(windows.files[3].1, Listed::Present);
+
+        // A rule that covers the Auto-Cloud file takes it in; a game that
+        // doesn't save through the API leaves the other files alone.
+        let tmp = tempfile::tempdir().unwrap();
+        let auto = Changelist::from_response(&reply, Platform::Windows, false, &my_game(tmp.path()));
+        let listed: Vec<_> = auto.files.iter().map(|(_, l)| *l).collect();
+        assert_eq!(listed[2], Listed::Present);
+        assert!(listed.iter().enumerate().all(|(i, l)| i == 2 || *l == Listed::Ignored));
+    }
+
+    /// Auto-Cloud folders for `%WinMyDocuments%My Game/`, with the Wine
+    /// prefix in `pfx`.
+    fn my_game(pfx: &Path) -> Vec<Folder> {
+        let (_, info) = vdf::parse_text(
+            r#""appinfo" { "ufs" { "savefiles" { "0" { "root" "WinMyDocuments" "path" "My Game" "pattern" "*" "recursive" "1" } } } }"#,
+        )
+        .unwrap();
+        auto_cloud::parse(&info).folders(&auto_cloud::Places {
+            platform: Platform::Windows,
+            install_dir: pfx.join("game"),
+            home: None,
+            xdg_data: None,
+            xdg_config: None,
+            windows: Some(auto_cloud::WindowsUser::in_prefix(pfx)),
+            steamid: 0,
+        })
+    }
+
+    #[test]
+    fn missing_auto_cloud_files_come_back_before_play() {
+        let auto = file("%WinMyDocuments%My Game/auto.sav", "kept");
+        let api = file("api.sav", "kept");
+        let base = record(&[auto.clone(), api.clone()]);
+        let cloud = full(&[(auto.clone(), Listed::Present), (api.clone(), Listed::Present)]);
+        let mut p = plan(&base, &BTreeMap::new(), &cloud);
+        assert_eq!(p.delete_cloud.len(), 2);
+        p.restore_auto_cloud(&base);
+        assert_eq!(p.delete_cloud, ["api.sav"]);
+        assert_eq!(p.download, [transfer(&auto.name, &auto.name, &auto)]);
+
+        // Changed in the cloud meanwhile: no conflict, the cloud's copy comes down.
+        let newer = file("%WinMyDocuments%My Game/auto.sav", "newer");
+        let mut p = plan(&base, &BTreeMap::new(), &full(&[(newer.clone(), Listed::Present)]));
+        assert_eq!(p.conflicts.len(), 1);
+        p.restore_auto_cloud(&base);
+        assert!(p.conflicts.is_empty());
+        assert_eq!(p.download, [transfer(&newer.name, &newer.name, &newer)]);
+    }
+
+    #[test]
+    fn files_outside_the_sync_are_not_planned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = my_game(&tmp.path().join("pfx"));
+        let auto = file("%WinMyDocuments%My Game/auto.sav", "kept");
+        let api = file("api.sav", "kept");
+        let elsewhere = file("%WinAppDataRoaming%Other/x.sav", "kept");
+        let base = record(&[auto.clone(), api.clone(), elsewhere.clone()]);
+        let nothing_new = Changelist {
+            change_number: 9,
+            delta: true,
+            files: vec![],
+        };
+        // Synced through the shim before; now only Auto-Cloud files, and
+        // `auto.sav` is unchanged here.
+        let local = by_key(std::slice::from_ref(&auto));
+        let mut changes = nothing_new.clone();
+        changes.ignore_outside(&base, Platform::Windows, false, &folders);
+        let p = plan(&base, &local, &changes);
+        assert!(p.is_empty(), "{p:?}");
+        assert!(p.forget.is_empty());
+
+        // With the API files back in the sync, their entry is planned again.
+        let mut changes = nothing_new.clone();
+        changes.ignore_outside(&base, Platform::Windows, true, &folders);
+        let p = plan(&base, &local, &changes);
+        assert_eq!(p.delete_cloud, ["api.sav"]);
+
+        // A delta also omits unchanged files from other platforms.
+        let windows_only = File {
+            platforms: Platform::Windows.bit(),
+            ..file("windows.sav", "kept")
+        };
+        let base = record(std::slice::from_ref(&windows_only));
+        let local = by_key(std::slice::from_ref(&windows_only));
+        let mut changes = nothing_new;
+        changes.ignore_outside(&base, Platform::Linux, true, &[]);
+        assert!(plan(&base, &local, &changes).is_empty());
+        assert_eq!(base.files.len(), 1, "the out-of-scope record remains available");
+
+        let linux_copy = File {
+            platforms: Platform::Linux.bit(),
+            ..file("windows.sav", "new")
+        };
+        let mut changes = Changelist {
+            files: vec![(linux_copy.clone(), Listed::Present)],
+            ..changes
+        };
+        changes.ignore_outside(&base, Platform::Linux, true, &[]);
+        assert_eq!(plan(&base, &local, &changes).download.len(), 1);
+    }
+
+    #[test]
+    fn scope_changes_when_the_files_a_sync_can_reach_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = my_game(&tmp.path().join("pfx"));
+        let original = scope(Platform::Windows, false, &folders);
+        assert_eq!(original, scope(Platform::Windows, false, &folders));
+        assert_ne!(original, scope(Platform::Windows, true, &folders));
+        assert_ne!(original, scope(Platform::Linux, false, &folders));
+        let mut changed = folders.clone();
+        changed[0].pattern = "*.sav".into();
+        assert_ne!(original, scope(Platform::Windows, false, &changed));
+        changed[0].pattern = folders[0].pattern.clone();
+        changed[0].dir = tmp.path().join("other");
+        assert_ne!(original, scope(Platform::Windows, false, &changed));
+    }
+
+    #[test]
+    fn auto_cloud_files_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = my_game(&tmp.path().join("pfx"));
+        let disk = Disk {
+            app_dir: tmp.path().join("app"),
+            remote: tmp.path().join("app/remote"),
+            folders: &folders,
+        };
+        let docs = tmp.path().join("pfx/drive_c/users/steamuser/Documents/My Game");
+        // The prefix doesn't exist yet: the folders are made.
+        let name = "%WinMyDocuments%My Game/Slot 1/save.sav";
+        let written = disk.spot(name).unwrap().write(name, b"data", 1_234).unwrap();
+        assert_eq!((written.size, written.time), (4, 1_234));
+        assert_eq!(fs::read(docs.join("Slot 1/save.sav")).unwrap(), b"data");
+        assert!(!tmp.path().join("app/remote-partial").exists());
+        assert_eq!(
+            fs::read_dir(docs.join("Slot 1")).unwrap().count(),
+            1,
+            "no temporary file left"
+        );
+
+        let found = scan_auto_cloud(&folders, &SyncState::default()).unwrap();
+        assert_eq!(found["%winmydocuments%my game/slot 1/save.sav"].sha, sha1(b"data"));
+
+        disk.spot(name).unwrap().delete().unwrap();
+        assert!(!docs.join("Slot 1/save.sav").exists());
+        assert!(docs.join("Slot 1").is_dir(), "the game's folders stay");
+        disk.spot(name).unwrap().delete().unwrap();
+
+        // Names no folder covers have no place; API names go to remote/.
+        assert!(disk.spot("%WinAppDataLocal%Other/x").is_err());
+        assert!(matches!(disk.spot("api.sav").unwrap(), Spot::Remote { .. }));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path(), docs.join("link")).unwrap();
+            let name = "%WinMyDocuments%My Game/link/x";
+            assert!(disk.spot(name).unwrap().write(name, b"x", 0).is_err());
+            assert!(!tmp.path().join("x").exists());
+        }
     }
 
     #[test]

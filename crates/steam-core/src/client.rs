@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::art::{self, ArtIndex, ArtKind, ArtRequest, ArtSender};
+use crate::auto_cloud::Places;
 use crate::cache::{self, LibraryCache};
 use crate::cloud;
 use crate::friends::{FriendsView, Status};
@@ -41,7 +42,7 @@ use crate::launch_line::LaunchLine;
 use crate::library::{self, OwnedApp};
 use crate::social::Social;
 use crate::stats;
-use crate::syncs::{CloudAnswer, CloudState, Link, Syncs};
+use crate::syncs::{CloudAnswer, CloudState, Link, Syncs, Target};
 
 /// Text the player typed that must stay out of logs: a password or a Steam
 /// Guard code. Its `Debug` shows only that it is hidden.
@@ -794,9 +795,9 @@ impl Client {
                         });
                         achievement_tasks.insert(task.id(), (appid, request_id));
                     }
-                    Some(Command::Launch { appid, option }) if self.cloud_platform(appid).is_some() => {
-                        let platform = self.cloud_platform(appid).expect("checked by the guard");
-                        self.syncs.before_launch(appid, option, platform, &link);
+                    Some(Command::Launch { appid, option }) if self.cloud_target(appid, &link).is_some() => {
+                        let target = self.cloud_target(appid, &link).expect("checked by the guard");
+                        self.syncs.before_launch(appid, option, target, &link);
                         self.tell_cloud();
                     }
                     Some(Command::CloudAnswer { appid, answer }) => {
@@ -832,8 +833,8 @@ impl Client {
                 appid = self.games.ended() => {
                     self.tell_games();
                     self.send_playing(&online.conn);
-                    if let Some(platform) = self.cloud_platform(appid) {
-                        self.syncs.after_exit(appid, platform, &link);
+                    if let Some(target) = self.cloud_target(appid, &link) {
+                        self.syncs.after_exit(appid, target, &link);
                         self.tell_cloud();
                     }
                 }
@@ -1072,17 +1073,48 @@ impl Client {
         }
     }
 
-    /// The platform `appid`'s Steam Cloud files sync as, if they sync
-    /// around play: an installed game, not running, that saves through the shim.
-    fn cloud_platform(&self, appid: u32) -> Option<cloud::Platform> {
-        if !self.syncs.enabled() || self.games.is_running(appid) || !self.games.uses_shim_storage(appid) {
+    /// What of `appid`'s Steam Cloud files sync around play, if any: for an
+    /// installed game, not running, that saves through the shim or has
+    /// Auto-Cloud files it can reach here.
+    fn cloud_target(&self, appid: u32, link: &Link) -> Option<Target> {
+        if !self.syncs.enabled() || self.games.is_running(appid) {
             return None;
         }
-        let (_, app) = self.installer.ready(appid)?;
-        Some(if app.windows_build {
+        let (library, app) = self.installer.ready(appid)?;
+        let platform = if app.windows_build {
             cloud::Platform::Windows
         } else {
             cloud::Platform::Linux
+        };
+        let api_files = self.games.uses_shim_storage(appid);
+        let rules = self
+            .apps
+            .iter()
+            .find(|a| a.appid == appid)
+            .map(|a| &a.auto_cloud)
+            .filter(|rules| !rules.is_empty());
+        let auto_cloud = match rules {
+            Some(rules) => {
+                let install_dir = library.install_path(&app.installdir).ok()?;
+                // Where the runner has Proton make it: see `RunDirs::compat_data`.
+                let prefix = (platform == cloud::Platform::Windows && !cfg!(windows))
+                    .then(|| {
+                        Some(
+                            crate::dirs::app_data_dir()?
+                                .join("compatdata")
+                                .join(appid.to_string())
+                                .join("pfx"),
+                        )
+                    })
+                    .flatten();
+                rules.folders(&Places::new(platform, install_dir, prefix, link.conn.steamid().0))
+            }
+            None => Vec::new(),
+        };
+        (api_files || !auto_cloud.is_empty()).then_some(Target {
+            platform,
+            api_files,
+            auto_cloud,
         })
     }
 

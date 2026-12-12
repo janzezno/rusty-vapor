@@ -387,6 +387,7 @@ mod tests {
             linux_runtime: None,
             parent,
             art: Default::default(),
+            auto_cloud: Default::default(),
         }
     }
 

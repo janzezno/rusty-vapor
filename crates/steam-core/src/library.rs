@@ -58,6 +58,8 @@ pub struct OwnedApp {
     pub parent: Option<u32>,
     /// Where its pictures are on Steam's CDN.
     pub art: crate::art::AppArt,
+    /// Its Auto-Cloud rules; empty for none.
+    pub auto_cloud: crate::auto_cloud::AutoCloud,
 }
 
 /// Brings `cache` up to date with `licenses`, fetching only what changed.
@@ -362,6 +364,7 @@ fn parse_app(appid: u32, change_number: u32, buffer: &[u8]) -> Option<CachedApp>
         linux_runtime: crate::launch::linux_runtime(&root),
         parent,
         art: crate::art::parse(common),
+        auto_cloud: crate::auto_cloud::parse(&root),
     })
 }
 
@@ -383,6 +386,7 @@ mod tests {
                 linux_runtime: None,
                 parent: None,
                 art: Default::default(),
+                auto_cloud: Default::default(),
             }
         );
         assert_eq!(parse_app(10, 3, b""), None);
@@ -452,6 +456,7 @@ mod tests {
                             linux_runtime: None,
                             parent: None,
                             art: Default::default(),
+                            auto_cloud: Default::default(),
                         },
                     )
                 })

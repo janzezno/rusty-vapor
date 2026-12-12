@@ -17,6 +17,7 @@ use std::sync::Arc;
 use steam_net::{Connection, cm};
 use tokio::task::{self, JoinSet};
 
+use crate::auto_cloud::Folder;
 use crate::cloud::{self, Conflict, Ctx, Outcome, Platform, Side};
 use crate::launch::LaunchOption;
 
@@ -91,10 +92,21 @@ pub(crate) struct Link {
     pub machine_name: String,
 }
 
+/// Which of a game's files a sync covers, for how it runs here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Target {
+    /// The platform the game runs as.
+    pub platform: Platform,
+    /// Whether it saves through the shim's `ISteamRemoteStorage`.
+    pub api_files: bool,
+    /// Where its Auto-Cloud files are.
+    pub auto_cloud: Vec<Folder>,
+}
+
 /// One sync to run, and what follows it.
 #[derive(Debug, Clone)]
 struct Job {
-    platform: Platform,
+    target: Arc<Target>,
     /// The game starts with this once synced; `None` for a sync after it exited.
     launch: Option<LaunchOption>,
     /// The side conflicts are settled in favour of.
@@ -177,12 +189,12 @@ impl Syncs {
     /// Syncs `appid` before it starts with `option`. Any question it had is
     /// dropped. If a sync of it is already in flight, the game starts once
     /// that one is done instead; a launch already waiting on it is kept.
-    pub fn before_launch(&mut self, appid: u32, option: LaunchOption, platform: Platform, link: &Link) {
+    pub fn before_launch(&mut self, appid: u32, option: LaunchOption, target: Target, link: &Link) {
         let Some(option) = self.queue_launch(appid, option) else {
             return;
         };
         let job = Job {
-            platform,
+            target: Arc::new(target),
             launch: Some(option),
             choice: None,
         };
@@ -201,9 +213,9 @@ impl Syncs {
     }
 
     /// Syncs `appid` after it exited. Any question it had is dropped.
-    pub fn after_exit(&mut self, appid: u32, platform: Platform, link: &Link) {
+    pub fn after_exit(&mut self, appid: u32, target: Target, link: &Link) {
         let job = Job {
-            platform,
+            target: Arc::new(target),
             launch: None,
             choice: None,
         };
@@ -229,7 +241,10 @@ impl Syncs {
                 http: &link.http,
                 appid,
                 app_dir: &app_dir,
-                platform: run.platform,
+                platform: run.target.platform,
+                api_files: run.target.api_files,
+                auto_cloud: &run.target.auto_cloud,
+                launching: run.launch.is_some(),
                 client_id,
                 machine_name: &link.machine_name,
                 cell_id: link.cell_id,
@@ -385,7 +400,11 @@ mod tests {
     fn in_flight(launch: bool) -> Syncs {
         let mut syncs = Syncs::new(Some(PathBuf::from("/nowhere")), Some(1));
         let job = Job {
-            platform: Platform::Linux,
+            target: Arc::new(Target {
+                platform: Platform::Linux,
+                api_files: true,
+                auto_cloud: Vec::new(),
+            }),
             launch: launch.then(option),
             choice: None,
         };
