@@ -72,7 +72,10 @@ enum Message {
     FilterChanged(String),
     /// Empty the search and show everything, from the "nothing matches" note.
     ClearFilters,
-    ShowAllChanged(bool),
+    /// Shows or hides one kind of app in the library.
+    ToggleKind(library::Kind),
+    /// Marks a game as a favourite, or unmarks it.
+    SetFavourite(u32, bool),
     SetShow(library::Show),
     SetSort(library::Sort),
     SetView(library::View),
@@ -158,7 +161,8 @@ struct App {
     signed_in_as: Option<String>,
     library: Option<Arc<Vec<OwnedApp>>>,
     filter: String,
-    show_all: bool,
+    /// The kinds of app the library lists.
+    kinds: HashSet<library::Kind>,
     show: library::Show,
     sort: library::Sort,
     view: library::View,
@@ -180,6 +184,8 @@ struct App {
     launch_info: Arc<LaunchInfo>,
     /// When each game was last started here, as Unix seconds.
     last_played: Arc<HashMap<u32, u64>>,
+    /// The games marked as favourites.
+    favourites: Arc<HashSet<u32>>,
     /// The app whose row asks "Uninstall?".
     confirm_uninstall: Option<u32>,
     /// Why the file manager didn't open, and for which app.
@@ -237,7 +243,7 @@ impl App {
             signed_in_as: None,
             library: None,
             filter: String::new(),
-            show_all: false,
+            kinds: library::Kind::DEFAULT.into_iter().collect(),
             show: library::Show::All,
             sort: library::Sort::Name,
             view: library::View::Grid,
@@ -253,6 +259,7 @@ impl App {
             cloud: Arc::default(),
             launch_info: Arc::default(),
             last_played: Arc::default(),
+            favourites: Arc::default(),
             confirm_uninstall: None,
             browse_error: None,
             verified: HashMap::new(),
@@ -336,11 +343,17 @@ impl App {
             Message::ClearFilters => {
                 self.filter.clear();
                 self.show = library::Show::All;
+                self.kinds = library::Kind::DEFAULT.into_iter().collect();
                 return self.refilter();
             }
-            Message::ShowAllChanged(show_all) => {
-                self.show_all = show_all;
+            Message::ToggleKind(kind) => {
+                if !self.kinds.remove(&kind) {
+                    self.kinds.insert(kind);
+                }
                 return self.refilter();
+            }
+            Message::SetFavourite(appid, favourite) => {
+                self.send(Command::SetFavourite { appid, favourite });
             }
             Message::SetShow(show) => {
                 self.show = show;
@@ -599,6 +612,14 @@ impl App {
             Update::LastPlayed(played) => {
                 self.last_played = played;
                 self.want_art();
+            }
+            Update::Favourites(favourites) => {
+                self.favourites = favourites;
+                // The chip is gone once the last favourite is.
+                if self.favourites.is_empty() && self.show == library::Show::Favourites {
+                    self.show = library::Show::All;
+                }
+                return self.refilter();
             }
             Update::Friends(friends) => self.friends = friends,
             Update::Art(art) => self.art = art,

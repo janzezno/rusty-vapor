@@ -1,5 +1,5 @@
-//! The library as a grid of covers, with the games played last and a shelf
-//! of installed games above it.
+//! The library as a grid of covers, with the games played last, a shelf of
+//! favourites and a shelf of installed games above it.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -117,6 +117,11 @@ pub struct Layout {
     pub metrics: Metrics,
     /// Games played last; `None` when nothing shown was ever started here.
     pub recent: Option<Recent>,
+    /// Favourites on their shelf, as indices into the library. They stay in
+    /// the grid below too.
+    pub favourites: Vec<usize>,
+    /// How many shown games are favourites, on the shelf or not.
+    pub favourite_count: usize,
     /// Installed games on the shelf, as indices into the library.
     pub shelf: Vec<usize>,
     /// How many shown games are installed, on the shelf or not.
@@ -127,7 +132,9 @@ impl Layout {
     /// Where the first row of the main grid starts, in the scrollable.
     fn grid_top(&self) -> f32 {
         let section = HEADING + SHELF_HEIGHT + CAPTION + SHELF_GAP + DIVIDER;
-        let sections = usize::from(self.recent.is_some()) + usize::from(!self.shelf.is_empty());
+        let sections = usize::from(self.recent.is_some())
+            + usize::from(!self.favourites.is_empty())
+            + usize::from(!self.shelf.is_empty());
         sections as f32 * section + HEADING
     }
 }
@@ -144,6 +151,8 @@ impl App {
             return Layout {
                 metrics,
                 recent: None,
+                favourites: Vec::new(),
+                favourite_count: 0,
                 shelf: Vec::new(),
                 installed: 0,
             };
@@ -162,8 +171,21 @@ impl App {
             covers: rest.iter().take(fit).map(|&(_, i)| i).collect(),
         });
 
-        // A game in the recent row isn't shown again on the shelf.
-        let in_recent = |i: &usize| recent.as_ref().is_some_and(|r| r.hero == *i || r.covers.contains(i));
+        // A favourite is on its shelf even when it was played last: that
+        // shelf is the one place to find them all.
+        let favourite: Vec<usize> = self
+            .visible
+            .iter()
+            .copied()
+            .filter(|&i| self.favourites.contains(&apps[i].appid))
+            .collect();
+        let favourite_count = favourite.len();
+        let favourites: Vec<usize> = favourite.into_iter().take(shelf_fits(self.viewport_width)).collect();
+
+        // A game in the recent row or on the favourites shelf isn't shown
+        // again on the installed shelf.
+        let in_recent =
+            |i: &usize| favourites.contains(i) || recent.as_ref().is_some_and(|r| r.hero == *i || r.covers.contains(i));
         let installed: Vec<usize> = self
             .visible
             .iter()
@@ -180,6 +202,8 @@ impl App {
         Layout {
             metrics,
             recent,
+            favourites,
+            favourite_count,
             shelf,
             installed: count,
         }
@@ -225,6 +249,30 @@ impl App {
             content = content
                 .push(heading("Recently played"))
                 .push(container(row![big].extend(covers).spacing(GAP)).height(SHELF_HEIGHT + CAPTION + SHELF_GAP))
+                .push(rule::horizontal(DIVIDER));
+        }
+        if !layout.favourites.is_empty() {
+            let mut title = row![caps("Favourites"), space().width(Fill)].align_y(Center);
+            if layout.favourite_count > layout.favourites.len() {
+                title = title.push(
+                    button(text(format!("See all {}", layout.favourite_count)).size(theme::META))
+                        .padding([4, 10])
+                        .style(theme::ghost)
+                        .on_press(Message::SetShow(Show::Favourites)),
+                );
+            }
+            content = content
+                .push(container(title).height(HEADING).align_y(Center))
+                .push(
+                    container(
+                        row(layout
+                            .favourites
+                            .iter()
+                            .map(|&i| card(i, Spot::Favourites, SHELF_WIDTH, SHELF_HEIGHT)))
+                        .spacing(GAP),
+                    )
+                    .height(SHELF_HEIGHT + CAPTION + SHELF_GAP),
+                )
                 .push(rule::horizontal(DIVIDER));
         }
         if !layout.shelf.is_empty() {

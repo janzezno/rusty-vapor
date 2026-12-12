@@ -185,7 +185,7 @@ impl App {
                     self.cloud_syncing(app.appid)
                 ),
                 facts,
-                icon_button(icons::HEART, "Favourite (coming later)", None),
+                self.favourite_button(app.appid),
                 icon_button(icons::SETTINGS, "Properties", Some(Message::OpenProperties(app.appid))),
             ]
             .spacing(28)
@@ -195,6 +195,22 @@ impl App {
         .width(Fill)
         .style(theme::card)
         .into()
+    }
+
+    /// The heart that marks the game as a favourite, lit while it is one.
+    fn favourite_button(&self, appid: u32) -> Element<'_, Message> {
+        let favourite = self.favourites.contains(&appid);
+        hint(
+            button(icon(icons::HEART, 16))
+                .padding(8)
+                .style(theme::ghost_toggle(favourite))
+                .on_press(Message::SetFavourite(appid, !favourite)),
+            if favourite {
+                "Remove from favourites"
+            } else {
+                "Add to favourites"
+            },
+        )
     }
 
     /// What the Properties dialog would change, and a way in.

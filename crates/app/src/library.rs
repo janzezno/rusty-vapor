@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::{
-    Id, button, center, checkbox, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable,
-    space, stack, text, text_input,
+    Id, button, center, column, container, image, mouse_area, pick_list, progress_bar, row, scrollable, space, stack,
+    text, text_input,
 };
 use iced::{Center, Element, Fill};
 use steam_core::art::{ArtIndex, ArtKind};
@@ -37,6 +37,7 @@ pub fn list_id() -> Id {
 pub enum Spot {
     List,
     Recent,
+    Favourites,
     Shelf,
     Grid,
 }
@@ -54,14 +55,52 @@ pub enum Show {
     All,
     Installed,
     NotInstalled,
+    Favourites,
 }
 
 impl Show {
-    const ALL: [(Show, &'static str); 3] = [
+    /// The chips that are always there; Favourites joins them once there is one.
+    const ALWAYS: [(Show, &'static str); 3] = [
         (Show::All, "All"),
         (Show::Installed, "Installed"),
         (Show::NotInstalled, "Not installed"),
     ];
+}
+
+/// A kind of app the library can list or leave out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Games,
+    Dlc,
+    Demos,
+    Software,
+    Tools,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 5] = [Kind::Games, Kind::Dlc, Kind::Demos, Kind::Software, Kind::Tools];
+    /// What is listed until the player chooses otherwise.
+    pub const DEFAULT: [Kind; 3] = [Kind::Games, Kind::Dlc, Kind::Demos];
+
+    fn of(kind: AppKind) -> Kind {
+        match kind {
+            AppKind::Game => Kind::Games,
+            AppKind::Dlc => Kind::Dlc,
+            AppKind::Demo => Kind::Demos,
+            AppKind::Application => Kind::Software,
+            AppKind::Tool | AppKind::Other => Kind::Tools,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Games => "Games",
+            Kind::Dlc => "DLC",
+            Kind::Demos => "Demos",
+            Kind::Software => "Software",
+            Kind::Tools => "Tools",
+        }
+    }
 }
 
 /// The order of the library.
@@ -123,11 +162,12 @@ impl App {
         let apps = self.library.as_deref().map(Vec::as_slice).unwrap_or_default();
 
         let count = self.visible.len();
-        let what = match (self.show_all, count) {
-            (true, 1) => "item",
-            (true, _) => "items",
-            (false, 1) => "game",
-            (false, _) => "games",
+        let only_games = self.kinds.iter().all(|k| matches!(k, Kind::Games | Kind::Demos));
+        let what = match (only_games, count) {
+            (false, 1) => "item",
+            (false, _) => "items",
+            (true, 1) => "game",
+            (true, _) => "games",
         };
         let mut header = row![page_title("Library", None), space().width(Fill)].align_y(Center);
         if self.view == View::List {
@@ -167,7 +207,8 @@ impl App {
         .align_y(Center);
 
         let mut chips = row![].spacing(8).align_y(Center).width(Fill);
-        for (show, label) in Show::ALL {
+        let favourites = (!self.favourites.is_empty()).then_some((Show::Favourites, "Favourites"));
+        for (show, label) in Show::ALWAYS.into_iter().chain(favourites) {
             chips = chips.push(
                 button(text(label).size(theme::META).font(theme::MEDIUM))
                     .padding([5, 14])
@@ -175,20 +216,17 @@ impl App {
                     .on_press(Message::SetShow(show)),
             );
         }
-        // An on/off extra, not a fourth choice beside the chips.
-        chips = chips.push(space().width(8)).push(
-            container(
-                checkbox(self.show_all)
-                    .label("Tools & DLC")
-                    .on_toggle(Message::ShowAllChanged)
-                    .size(16)
-                    .spacing(8)
-                    .text_size(theme::META)
-                    .font(theme::MEDIUM)
-                    .style(theme::checkbox),
-            )
-            .padding([5, 0]),
-        );
+        // Which kinds of app are listed: each toggles on its own, unlike the
+        // chips above, which are one choice.
+        chips = chips.push(space().width(16));
+        for kind in Kind::ALL {
+            chips = chips.push(
+                button(text(kind.label()).size(theme::META).font(theme::MEDIUM))
+                    .padding([5, 14])
+                    .style(theme::chip(self.kinds.contains(&kind)))
+                    .on_press(Message::ToggleKind(kind)),
+            );
+        }
         // On a narrow page the chips go on to a second line instead of off the edge.
         let chips = chips.wrap().vertical_spacing(8);
 
@@ -203,6 +241,7 @@ impl App {
                     match self.show {
                         Show::Installed => "Nothing is installed yet.".to_owned(),
                         Show::NotInstalled => "Everything you own is installed.".to_owned(),
+                        Show::Favourites => "No favourites match these filters.".to_owned(),
                         Show::All => "No games match these filters.".to_owned(),
                     }
                 } else {
@@ -287,7 +326,11 @@ impl App {
                     }
                 }
                 let covers = layout.recent.iter().flat_map(|r| &r.covers);
-                for &i in covers.chain(&layout.shelf).chain(&self.visible[start..end]) {
+                for &i in covers
+                    .chain(&layout.favourites)
+                    .chain(&layout.shelf)
+                    .chain(&self.visible[start..end])
+                {
                     let app = &apps[i];
                     ids.push((app.appid, ArtKind::Cover));
                     // Without a cover, the card is made from the hero.
@@ -334,9 +377,10 @@ impl App {
         let mut visible: Vec<usize> = apps
             .iter()
             .enumerate()
-            .filter(|(_, app)| self.show_all || matches!(app.kind, AppKind::Game | AppKind::Demo))
+            .filter(|(_, app)| self.kinds.contains(&Kind::of(app.kind)))
             .filter(|(_, app)| match self.show {
                 Show::All => true,
+                Show::Favourites => self.favourites.contains(&app.appid),
                 Show::Installed => installed.contains(&app.appid),
                 Show::NotInstalled => !installed.contains(&app.appid),
             })
@@ -347,8 +391,8 @@ impl App {
         let by_id: HashMap<u32, &OwnedApp> = apps.iter().map(|app| (app.appid, app)).collect();
         visible.sort_by_cached_key(|&i| {
             let app = &apps[i];
-            // A demo of a game in the library goes right after that game.
-            let parent = (app.kind == AppKind::Demo)
+            // A demo or DLC of a game in the library goes right after that game.
+            let parent = matches!(app.kind, AppKind::Demo | AppKind::Dlc)
                 .then(|| app.parent.and_then(|p| by_id.get(&p)))
                 .flatten();
             (

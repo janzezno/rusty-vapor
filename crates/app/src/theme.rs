@@ -5,7 +5,6 @@ use std::f32::consts::PI;
 use std::sync::LazyLock;
 
 use iced::theme::{Palette, palette};
-use iced::widget::checkbox as check;
 use iced::widget::{button, container, pick_list, progress_bar, text, text_input};
 use iced::{Background, Color, Font, Gradient, Shadow, Theme, Vector, border, font, gradient};
 
@@ -539,6 +538,17 @@ pub fn ghost(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// [`ghost`], in the accent colour while `on`: a toggle that stays lit.
+pub fn ghost_toggle(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut style = ghost(theme, status);
+        if on && status != button::Status::Disabled {
+            style.text_color = ACCENT;
+        }
+        style
+    }
+}
+
 /// Something that can't be undone.
 pub fn danger(_theme: &Theme, status: button::Status) -> button::Style {
     let color = match status {
@@ -605,25 +615,6 @@ pub fn list_row(_theme: &Theme, status: button::Status) -> button::Style {
         text_color: TEXT,
         border: border::rounded(RADIUS),
         ..button::Style::default()
-    }
-}
-
-/// An on/off filter: neutral like a selected chip, as it isn't an action.
-pub fn checkbox(_theme: &Theme, status: check::Status) -> check::Style {
-    let (checked, hovered) = match status {
-        check::Status::Active { is_checked } | check::Status::Disabled { is_checked } => (is_checked, false),
-        check::Status::Hovered { is_checked } => (is_checked, true),
-    };
-    let (background, border_color) = match (checked, hovered) {
-        (true, _) => (TEXT, TEXT),
-        (false, true) => (RAISED_HOVER, MUTED),
-        (false, false) => (RAISED, BORDER),
-    };
-    check::Style {
-        background: background.into(),
-        icon_color: BG,
-        border: border::rounded(4).color(border_color).width(1),
-        text_color: Some(if checked || hovered { TEXT } else { MUTED }),
     }
 }
 

@@ -18,7 +18,7 @@
 //! files synced by `Syncs` before it starts and after it exits. Offline it
 //! starts without; the next sync picks up what changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -120,6 +120,13 @@ pub enum Command {
         /// One of the game's listed options, or `None` for the first.
         option: Option<LaunchOption>,
     },
+    /// Mark a game as a favourite, or unmark it. Kept for next time.
+    SetFavourite {
+        /// The game.
+        appid: u32,
+        /// Whether it is a favourite from now on.
+        favourite: bool,
+    },
     /// Change how the player shows to friends. Kept for next time.
     SetStatus(Status),
     /// Send a friend request to a friend code, SteamID or profile link.
@@ -203,6 +210,8 @@ pub enum Update {
     /// When each game was last started from rusty-vapor, as Unix seconds.
     /// Games not listed haven't been started here.
     LastPlayed(Arc<HashMap<u32, u64>>),
+    /// The games marked as favourites ([`Command::SetFavourite`]).
+    Favourites(Arc<HashSet<u32>>),
     /// The friends list and the player's status.
     Friends(Arc<FriendsView>),
     /// The connection dropped; the client reconnects on its own.
@@ -350,6 +359,7 @@ impl Client {
         self.games.check_steamworks(installed).await;
         self.tell(Update::LaunchInfo(self.games.info()));
         self.tell(Update::LastPlayed(self.games.last_played()));
+        self.tell(Update::Favourites(self.games.favourites()));
         self.tell_friends();
         loop {
             let online = match self.sign_in_saved().await {
@@ -954,6 +964,11 @@ impl Client {
             Command::SetStartOption { appid, option } => {
                 self.games.set_start_option(appid, option.as_ref()).await;
                 self.tell(Update::LaunchInfo(self.games.info()));
+                Changed::default()
+            }
+            Command::SetFavourite { appid, favourite } => {
+                self.games.set_favourite(appid, favourite).await;
+                self.tell(Update::Favourites(self.games.favourites()));
                 Changed::default()
             }
             Command::AddFriend(input) => {
