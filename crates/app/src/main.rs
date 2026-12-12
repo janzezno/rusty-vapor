@@ -186,6 +186,10 @@ struct App {
     last_played: Arc<HashMap<u32, u64>>,
     /// The games marked as favourites.
     favourites: Arc<HashSet<u32>>,
+    /// The signed-in account owns at least one favourite. The saved set is
+    /// shared by every account on this machine, so it can name games only
+    /// another account owns.
+    owns_favourite: bool,
     /// The app whose row asks "Uninstall?".
     confirm_uninstall: Option<u32>,
     /// Why the file manager didn't open, and for which app.
@@ -260,6 +264,7 @@ impl App {
             launch_info: Arc::default(),
             last_played: Arc::default(),
             favourites: Arc::default(),
+            owns_favourite: false,
             confirm_uninstall: None,
             browse_error: None,
             verified: HashMap::new(),
@@ -615,10 +620,6 @@ impl App {
             }
             Update::Favourites(favourites) => {
                 self.favourites = favourites;
-                // The chip is gone once the last favourite is.
-                if self.favourites.is_empty() && self.show == library::Show::Favourites {
-                    self.show = library::Show::All;
-                }
                 return self.refilter();
             }
             Update::Friends(friends) => self.friends = friends,

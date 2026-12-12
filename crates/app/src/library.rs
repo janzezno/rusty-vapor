@@ -207,7 +207,7 @@ impl App {
         .align_y(Center);
 
         let mut chips = row![].spacing(8).align_y(Center).width(Fill);
-        let favourites = (!self.favourites.is_empty()).then_some((Show::Favourites, "Favourites"));
+        let favourites = self.owns_favourite.then_some((Show::Favourites, "Favourites"));
         for (show, label) in Show::ALWAYS.into_iter().chain(favourites) {
             chips = chips.push(
                 button(text(label).size(theme::META).font(theme::MEDIUM))
@@ -371,8 +371,14 @@ impl App {
         let needle = self.filter.trim().to_lowercase();
         let Some(apps) = &self.library else {
             self.visible = Vec::new();
+            self.owns_favourite = false;
             return;
         };
+        self.owns_favourite = apps.iter().any(|app| self.favourites.contains(&app.appid));
+        // The chip is gone with the last favourite, or on an account that owns none.
+        if !self.owns_favourite && self.show == Show::Favourites {
+            self.show = Show::All;
+        }
         let installed = &self.installed;
         let mut visible: Vec<usize> = apps
             .iter()
