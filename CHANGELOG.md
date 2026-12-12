@@ -12,6 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each release has a build for Linux on x86-64 to download, with the app and
   its `libsteamclient.so` together in one archive. The archive includes
   `THIRD-PARTY-LICENSES.txt` with the licence of every crate built into them.
+- The heart on a game's page marks it as a favourite, and pressing it again
+  unmarks it. Once a game is a favourite, the library gets a **Favourites**
+  chip and a Favourites shelf of covers above the Installed one; the games
+  stay in the full grid too. Favourites are kept on this computer, in `favourites.vdf` next to the
+  play times, and survive signing out.
+- The library's "Tools & DLC" checkbox is now a row of toggles for Games, DLC,
+  Demos, Software and Tools. Games, DLC and demos are listed by default and
+  tools and software are left out. DLC is listed right after its game, like
+  demos.
 - **Properties** on a game's page, and a gear on its row in the List view,
   open a dialog with the game's launch options, which way Play starts it, its
   compatibility tool, and its installed files (size, folder, browse, verify

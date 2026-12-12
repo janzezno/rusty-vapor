@@ -13,6 +13,7 @@ pub mod cloud;
 pub mod compat;
 pub mod depots;
 pub mod dirs;
+pub mod favourites;
 pub mod friends;
 pub mod game_settings;
 pub mod games;

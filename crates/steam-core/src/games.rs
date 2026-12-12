@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::compat::{self, CompatTool};
 use crate::depots::Platform;
+use crate::favourites::{self, Favourites};
 use crate::game_settings::{GameSettings, StartOption};
 use crate::installs::{InstalledApp, LibraryFolder};
 use crate::launch::LaunchOption;
@@ -86,6 +87,8 @@ pub(crate) struct Games {
     steamworks: HashSet<u32>,
     /// When each game was last started; saved in `data`.
     played: LastPlayed,
+    /// The games marked as favourites; saved in `data`.
+    favourites: Favourites,
     /// rusty-vapor's data folder, for Wine prefixes and logs.
     data: Option<PathBuf>,
     /// The steamclient shim games load, if it was built.
@@ -121,6 +124,10 @@ impl Games {
             played: data
                 .as_deref()
                 .map(|d| LastPlayed::load_from(&d.join(played::FILE_NAME)))
+                .unwrap_or_default(),
+            favourites: data
+                .as_deref()
+                .map(|d| Favourites::load_from(&d.join(favourites::FILE_NAME)))
                 .unwrap_or_default(),
             data,
             shim: crate::steam_home::find_shim(),
@@ -193,6 +200,28 @@ impl Games {
     /// When each game was last started, as Unix seconds.
     pub fn last_played(&self) -> Arc<HashMap<u32, u64>> {
         Arc::new(self.played.to_map())
+    }
+
+    /// The games marked as favourites.
+    pub fn favourites(&self) -> Arc<HashSet<u32>> {
+        Arc::new(self.favourites.to_set())
+    }
+
+    /// Marks or unmarks `appid` as a favourite, and saves that.
+    pub async fn set_favourite(&mut self, appid: u32, favourite: bool) {
+        if !self.favourites.set(appid, favourite) {
+            return;
+        }
+        let Some(path) = self.data.as_deref().map(|d| d.join(favourites::FILE_NAME)) else {
+            return;
+        };
+        let favourites = self.favourites.clone();
+        let saved = tokio::task::spawn_blocking(move || favourites.save_to(&path))
+            .await
+            .expect("save task");
+        if let Err(err) = saved {
+            tracing::warn!(%err, "could not save the favourite games");
+        }
     }
 
     pub fn any_running(&self) -> bool {
@@ -547,6 +576,7 @@ mod tests {
             settings: GameSettings::default(),
             steamworks: HashSet::new(),
             played: LastPlayed::default(),
+            favourites: Favourites::default(),
             data: Some(root.join("data")),
             shim: None,
             #[cfg(target_os = "linux")]
