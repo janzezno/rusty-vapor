@@ -93,21 +93,28 @@ fn known_folder(id: &Guid) -> Option<PathBuf> {
     // SHGetKnownFolderPath allocates the UTF-16 string with CoTaskMemAlloc;
     // it must be freed even when the call fails. See Microsoft's API contract.
     // https://learn.microsoft.com/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath
+    // SAFETY: `id` is a live GUID, a null token means the current user, and
+    // `raw` is a valid place for the returned pointer.
     let result = unsafe { sh_get_known_folder_path(id, 0, std::ptr::null_mut(), &mut raw) };
     if raw.is_null() {
         return None;
     }
     let path = if result == 0 {
         let mut len = 0;
-        // The successful call returned a valid, NUL-terminated UTF-16 string.
+        // SAFETY: a successful call returns a valid, NUL-terminated UTF-16
+        // string, so every unit up to and including the NUL can be read.
         while unsafe { *raw.add(len) } != 0 {
             len += 1;
         }
+        // SAFETY: the `len` units before the NUL were just read, and the string
+        // stays allocated until it is freed below, after `wide` is last used.
         let wide = unsafe { std::slice::from_raw_parts(raw, len) };
         Some(PathBuf::from(std::ffi::OsString::from_wide(wide)))
     } else {
         None
     };
+    // SAFETY: `raw` came from SHGetKnownFolderPath, is freed only here, and
+    // nothing borrows it any more.
     unsafe { co_task_mem_free(raw.cast()) };
     path.filter(|path| path.is_absolute())
 }
@@ -183,8 +190,8 @@ pub struct Places {
 impl Places {
     /// The places for a game installed in `install_dir`, running as
     /// `platform`, with its Wine prefix (if any) at `prefix`. The Linux
-    /// folders come from the environment, and so do the Windows ones on
-    /// Windows when there is no prefix.
+    /// folders come from the environment. On Windows without a prefix, the
+    /// Windows folders are the system's known folders for this user.
     pub fn new(platform: Platform, install_dir: PathBuf, prefix: Option<PathBuf>, steamid: u64) -> Places {
         let env_dir = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
         let home = env_dir("HOME");
