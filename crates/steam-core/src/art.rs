@@ -52,11 +52,28 @@ pub enum ArtKind {
     Icon,
     /// One of the store page's screenshots, by its place there
     /// ([`StorePage::screenshots`](crate::store::StorePage::screenshots)):
-    /// the thumbnail, or the `full` picture.
-    Screenshot { index: u8, full: bool },
+    /// the thumbnail, or the `full` picture. Made with
+    /// [`ArtKind::screenshot`].
+    Screenshot {
+        index: u8,
+        full: bool,
+        /// A hash of the picture's source, so a screenshot the developer
+        /// replaced or moved is a new picture, not the one fetched before.
+        source: u64,
+    },
 }
 
 impl ArtKind {
+    /// The kind of a screenshot at `index` on the store page, whose picture
+    /// is at `source` ([`Screenshot`](crate::store::Screenshot)).
+    pub fn screenshot(index: u8, full: bool, source: &str) -> ArtKind {
+        ArtKind::Screenshot {
+            index,
+            full,
+            source: hash(source),
+        }
+    }
+
     /// The start of its file names, up to the first `-`.
     fn name(self) -> String {
         match self {
@@ -64,8 +81,8 @@ impl ArtKind {
             ArtKind::Hero => "hero".into(),
             ArtKind::Logo => "logo".into(),
             ArtKind::Icon => "icon".into(),
-            ArtKind::Screenshot { index, full: false } => format!("shot{index}"),
-            ArtKind::Screenshot { index, full: true } => format!("shotfull{index}"),
+            ArtKind::Screenshot { index, full: false, .. } => format!("shot{index}"),
+            ArtKind::Screenshot { index, full: true, .. } => format!("shotfull{index}"),
         }
     }
 
@@ -233,12 +250,16 @@ pub fn url(appid: u32, kind: ArtKind, source: &str) -> String {
     }
 }
 
-/// A short, stable name for a CDN path (FNV-1a).
+/// A short, stable name for a CDN path.
 fn key(source: &str) -> String {
-    let hash = source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+    format!("{:016x}", hash(source))
+}
+
+/// FNV-1a: stable across runs and builds, unlike `std`'s hasher.
+fn hash(source: &str) -> u64 {
+    source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("{hash:016x}")
+    })
 }
 
 /// Pictures on disk, by app and kind.
@@ -585,9 +606,9 @@ mod tests {
         let logo = shrink(ArtKind::Logo, &jpeg(1280, 720)).unwrap();
         assert_eq!(image::guess_format(&logo).unwrap(), image::ImageFormat::Png);
         assert_eq!(size(&logo), (640, 360));
-        let thumbnail = ArtKind::Screenshot { index: 0, full: false };
+        let thumbnail = ArtKind::screenshot(0, false, "a.jpg");
         assert_eq!(size(&shrink(thumbnail, &jpeg(600, 338)).unwrap()), (400, 225));
-        let full = ArtKind::Screenshot { index: 0, full: true };
+        let full = ArtKind::screenshot(0, true, "a.jpg");
         assert_eq!(size(&shrink(full, &jpeg(1920, 1080)).unwrap()), (1600, 900));
     }
 

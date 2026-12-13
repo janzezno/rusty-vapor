@@ -550,10 +550,7 @@ impl App {
             }
             Message::StepScreenshot(forward) => {
                 if let Some((appid, index)) = self.screenshot {
-                    let count = match self.store_pages.get(&appid) {
-                        Some(Ok(page)) => page.screenshots.len(),
-                        _ => 0,
-                    };
+                    let count = self.screenshots(appid).len();
                     let next = if forward { index + 1 } else { index.wrapping_sub(1) };
                     if next < count {
                         self.screenshot = Some((appid, next));
@@ -1039,8 +1036,8 @@ mod tests {
         Update::StorePage {
             appid: 7,
             result: Ok(Arc::new(steam_core::store::StorePage {
-                news: Vec::new(),
-                screenshots: (0..screenshots).map(shot).collect(),
+                news: Some(Vec::new()),
+                screenshots: Some((0..screenshots).map(shot).collect()),
             })),
         }
     }
@@ -1063,19 +1060,43 @@ mod tests {
     fn a_game_page_wants_its_thumbnails_and_the_open_screenshot() {
         let mut app = App::new();
         let _ = app.on_client(store_page_with(3));
-        assert_eq!(
-            app.store_art(7),
-            [0, 1, 2].map(|i| store_page::shot(7, i, false)).to_vec()
-        );
+        let thumbnails = app.store_art(7);
+        let expected: Vec<_> = (0..3)
+            .map(|i| (7, ArtKind::screenshot(i, false, &format!("ss_{i}.600x338.jpg"))))
+            .collect();
+        assert_eq!(thumbnails, expected);
         app.screenshot = Some((7, 2));
-        assert_eq!(app.store_art(7).last(), Some(&store_page::shot(7, 2, true)));
+        let full = ArtKind::screenshot(2, true, "ss_2.1920x1080.jpg");
+        assert_eq!(app.store_art(7).last(), Some(&(7, full)));
+        assert_eq!(app.shot_source(7, full).as_deref(), Some("ss_2.1920x1080.jpg"));
         assert_eq!(
-            app.shot_source(7, ArtKind::Screenshot { index: 2, full: true })
-                .as_deref(),
-            Some("ss_2.1920x1080.jpg")
+            app.shot_source(7, ArtKind::screenshot(3, false, "ss_3.600x338.jpg")),
+            None
         );
-        assert_eq!(app.shot_source(7, ArtKind::Screenshot { index: 3, full: false }), None);
         assert!(app.store_art(8).is_empty());
+    }
+
+    #[test]
+    fn a_replaced_screenshot_is_a_new_picture() {
+        let mut app = App::new();
+        let _ = app.on_client(store_page_with(1));
+        let before = app.store_art(7);
+        let replaced = steam_core::store::Screenshot {
+            thumbnail: "ss_new.600x338.jpg".into(),
+            full: "ss_new.1920x1080.jpg".into(),
+        };
+        let _ = app.on_client(Update::StorePage {
+            appid: 7,
+            result: Ok(Arc::new(steam_core::store::StorePage {
+                news: None,
+                screenshots: Some(vec![replaced]),
+            })),
+        });
+        let after = app.store_art(7);
+        assert_ne!(before, after);
+        // The old picture's key no longer names a source on the page.
+        assert_eq!(app.shot_source(7, before[0].1), None);
+        assert_eq!(app.shot_source(7, after[0].1).as_deref(), Some("ss_new.600x338.jpg"));
     }
 
     #[test]

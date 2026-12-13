@@ -37,13 +37,16 @@ const CACHE_VERSION: u32 = 2;
 /// Gives up on a request that hangs, so the page stops saying "Loading".
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// What a game's page shows from its store page.
+/// What a game's page shows from its store page. Each part is fetched on
+/// its own, so one can be missing when the other isn't.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorePage {
-    /// The latest announcements, newest first; at most a handful.
-    pub news: Vec<NewsItem>,
-    /// The store page's screenshots, in its order.
-    pub screenshots: Vec<Screenshot>,
+    /// The latest announcements, newest first; at most a handful. `None`
+    /// when they couldn't be loaded.
+    pub news: Option<Vec<NewsItem>>,
+    /// The store page's screenshots, in its order. `None` when they
+    /// couldn't be loaded.
+    pub screenshots: Option<Vec<Screenshot>>,
 }
 
 /// One announcement.
@@ -156,7 +159,9 @@ async fn run(
 }
 
 /// A game's page from `file` while it is fresh, or else from Steam, saved
-/// to `file`. When Steam can't be reached, an old page is better than none.
+/// to `file`. A part Steam doesn't answer comes from the old page when
+/// there is one: better than none. Such a page isn't saved, and counts as
+/// old, so the next visit asks again.
 async fn load(http: &HttpClient, appid: u32, file: Option<PathBuf>) -> Result<Cached, String> {
     let saved = match file.clone() {
         Some(file) => tokio::task::spawn_blocking(move || read_cache(&file))
@@ -171,27 +176,43 @@ async fn load(http: &HttpClient, appid: u32, file: Option<PathBuf>) -> Result<Ca
     }
     // Fetching again: the saved page is only a fallback now.
     let (news, screenshots) = tokio::join!(fetch_news(http, appid), fetch_screenshots(http, appid));
-    match (news, screenshots) {
-        (Ok(news), Ok(screenshots)) => {
-            let cached = Cached {
-                version: CACHE_VERSION,
-                fetched: now,
-                page: StorePage { news, screenshots },
-            };
-            if let Some(file) = file {
-                let json = serde_json::to_vec(&cached).expect("store page serializes");
-                let _ = tokio::task::spawn_blocking(move || {
-                    write_file(&file, &json).inspect_err(|err| tracing::warn!(%err, "could not save store page"))
-                })
-                .await;
-            }
-            Ok(cached)
-        }
-        (Err(err), _) | (_, Err(err)) => {
-            tracing::info!(appid, %err, "could not load the store page");
-            saved.ok_or_else(|| "Couldn't reach the Steam store. Open the game again to retry.".to_owned())
-        }
+    for err in [news.as_ref().err(), screenshots.as_ref().err()].into_iter().flatten() {
+        tracing::info!(appid, %err, "could not load part of the store page");
     }
+    let complete = news.is_ok() && screenshots.is_ok();
+    let cached = combine(news, screenshots, saved, now)?;
+    if complete && let Some(file) = file {
+        let json = serde_json::to_vec(&cached).expect("store page serializes");
+        let _ = tokio::task::spawn_blocking(move || {
+            write_file(&file, &json).inspect_err(|err| tracing::warn!(%err, "could not save store page"))
+        })
+        .await;
+    }
+    Ok(cached)
+}
+
+/// The page from what Steam answered, each part Steam didn't answer taken
+/// from `saved`. Fresh only when Steam answered both.
+fn combine(
+    news: Result<Vec<NewsItem>, String>,
+    screenshots: Result<Vec<Screenshot>, String>,
+    saved: Option<Cached>,
+    now: u64,
+) -> Result<Cached, String> {
+    let complete = news.is_ok() && screenshots.is_ok();
+    let old = saved.map(|saved| saved.page).unwrap_or_default();
+    let page = StorePage {
+        news: news.ok().or(old.news),
+        screenshots: screenshots.ok().or(old.screenshots),
+    };
+    if page.news.is_none() && page.screenshots.is_none() {
+        return Err("Couldn't reach the Steam store. Open the game again to retry.".to_owned());
+    }
+    Ok(Cached {
+        version: CACHE_VERSION,
+        fetched: if complete { now } else { 0 },
+        page,
+    })
 }
 
 fn read_cache(file: &Path) -> Option<Cached> {
@@ -222,15 +243,27 @@ async fn get(http: &HttpClient, url: &str, query: &[(&str, &str)]) -> Result<Opt
     if matches!(response.status().as_u16(), 400 | 403) {
         return Ok(None);
     }
-    let response = response.error_for_status().map_err(|err| err.to_string())?;
-    let body = tokio::time::timeout(TIMEOUT, response.bytes())
+    let mut response = response.error_for_status().map_err(|err| err.to_string())?;
+    let too_large = || format!("{url}: larger than {MAX_RESPONSE} bytes");
+    if response.content_length().is_some_and(|len| len > MAX_RESPONSE as u64) {
+        return Err(too_large());
+    }
+    // A chunk at a time, so a long body stops at the limit instead of being
+    // held whole: the length a server sends can't be trusted, and a
+    // compressed body has none.
+    let read = async {
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|err| err.to_string())? {
+            if body.len() + chunk.len() > MAX_RESPONSE {
+                return Err(too_large());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Some(body))
+    };
+    tokio::time::timeout(TIMEOUT, read)
         .await
         .map_err(|_| format!("{url}: timed out"))?
-        .map_err(|err| err.to_string())?;
-    if body.len() > MAX_RESPONSE {
-        return Err(format!("{url}: {} bytes is too large", body.len()));
-    }
-    Ok(Some(body.into()))
 }
 
 async fn fetch_news(http: &HttpClient, appid: u32) -> Result<Vec<NewsItem>, String> {
@@ -381,6 +414,7 @@ const INLINE_TAGS: &[&str] = &[
 fn plain_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len().min(4096));
     let mut rest = text;
+    let mut closings = Closings::default();
     while let Some(at) = rest.find(['[', '<']) {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
@@ -399,11 +433,13 @@ fn plain_text(text: &str) -> String {
         let known = |tags: &[&str]| tags.iter().any(|t| t.eq_ignore_ascii_case(&name));
         if known(SKIPPED_TAGS) && !inner.starts_with('/') {
             out.push(' ');
-            // Leave out everything up to the closing tag, when there is one.
-            let closing = format!("{}/{name}{close}", &rest[..1]);
+            let closing = format!("{}/{}{close}", &rest[..1], name.to_ascii_lowercase());
             rest = &rest[end + 1..];
-            if let Some(after) = find_ignore_case(rest, &closing) {
-                rest = &rest[after + closing.len()..];
+            // Leave out everything up to the closing tag, when there is one.
+            // An HTML <img> is a void element, which has none.
+            let void = close == '>' && name.eq_ignore_ascii_case("img");
+            if !void && let Some(after) = closings.next(text, text.len() - rest.len(), closing) {
+                rest = &text[after..];
             }
         } else if known(BLOCK_TAGS) {
             out.push(' ');
@@ -459,6 +495,32 @@ fn tag_name(inner: &str) -> String {
 fn is_html_tag(inner: &str) -> bool {
     let inner = inner.trim_start_matches('/');
     inner.starts_with('!') || inner.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+}
+
+/// Where [`plain_text`] last found each closing tag, so that a post full of
+/// tags that are never closed is searched once per tag, not once per use.
+#[derive(Default)]
+struct Closings(Vec<(String, Option<usize>)>);
+
+impl Closings {
+    /// The end of the first `closing` (lowercase) in `text` at or after
+    /// `from`. Calls must not go back: `from` is never less than before.
+    fn next(&mut self, text: &str, from: usize, closing: String) -> Option<usize> {
+        let at = match self.0.iter_mut().find(|(c, _)| *c == closing) {
+            // None left, or one still ahead.
+            Some((_, at)) if at.is_none_or(|at| at >= from) => *at,
+            Some((_, at)) => {
+                *at = find_ignore_case(&text[from..], &closing).map(|i| from + i);
+                *at
+            }
+            None => {
+                let at = find_ignore_case(&text[from..], &closing).map(|i| from + i);
+                self.0.push((closing.clone(), at));
+                at
+            }
+        };
+        Some(at? + closing.len())
+    }
 }
 
 fn find_ignore_case(haystack: &str, needle: &str) -> Option<usize> {
@@ -527,6 +589,58 @@ mod tests {
             plain_text("<p class=\"x\">The <em>1.1</em> update &amp; more</p><img src=\"a.jpg\" />"),
             "The 1.1 update & more"
         );
+    }
+
+    #[test]
+    fn unclosed_tags_are_searched_once() {
+        // HTML <img> is void: the text after it stays.
+        assert_eq!(
+            plain_text("<img src=\"a.jpg\">Hello<img src=\"b.jpg\"> world"),
+            "Hello world"
+        );
+        // A BBCode one never closed leaves out nothing after it.
+        assert_eq!(plain_text("[img]a [img]b [b]c[/b]"), "a b c");
+        // Closed ones further on are still found, after an unclosed one.
+        assert_eq!(plain_text("[video]x[img]a[/img] y [img]b[/img] z"), "x y z");
+        let mut closings = Closings::default();
+        let text = "a[/img]b[/IMG]";
+        assert_eq!(closings.next(text, 0, "[/img]".into()), Some(7));
+        assert_eq!(closings.next(text, 1, "[/img]".into()), Some(7));
+        assert_eq!(closings.next(text, 2, "[/img]".into()), Some(14));
+        assert_eq!(closings.next(text, 8, "[/img]".into()), Some(14));
+        assert_eq!(closings.next(text, 14, "[/img]".into()), None);
+        assert_eq!(closings.next(text, 14, "[/video]".into()), None);
+    }
+
+    #[test]
+    fn a_part_steam_does_not_answer_comes_from_the_saved_page() {
+        let shots = vec![Screenshot {
+            thumbnail: "a".into(),
+            full: "b".into(),
+        }];
+        const NOW: u64 = 1_800_000_000;
+        let failed = || Err::<Vec<NewsItem>, _>("down".to_owned());
+        // First visit: the screenshots show though the news didn't load,
+        // and the page is old so the next visit asks again.
+        let first = combine(failed(), Ok(shots.clone()), None, NOW).unwrap();
+        assert_eq!(first.page.news, None);
+        assert_eq!(first.page.screenshots.as_ref(), Some(&shots));
+        assert!(!first.fresh(NOW));
+        // With a saved page, its news stands in.
+        let saved = Cached {
+            version: CACHE_VERSION,
+            fetched: 1,
+            page: StorePage {
+                news: Some(Vec::new()),
+                screenshots: None,
+            },
+        };
+        let later = combine(failed(), Ok(shots.clone()), Some(saved), NOW).unwrap();
+        assert_eq!(later.page.news, Some(Vec::new()));
+        // Both answered: fresh.
+        assert!(combine(Ok(Vec::new()), Ok(shots), None, NOW).unwrap().fresh(NOW));
+        // Neither, and nothing saved: an error to show.
+        assert!(combine(failed(), Err("down".into()), None, NOW).is_err());
     }
 
     #[test]
@@ -628,8 +742,9 @@ mod tests {
         let http = HttpClient::new();
         let cached = load(&http, 404410, Some(file.clone())).await.unwrap();
         let page = &cached.page;
-        assert!(!page.news.is_empty() && page.news.len() <= NEWS_COUNT);
-        for item in &page.news {
+        let (news, screenshots) = (page.news.as_ref().unwrap(), page.screenshots.as_ref().unwrap());
+        assert!(!news.is_empty() && news.len() <= NEWS_COUNT);
+        for item in news {
             assert!(!item.title.is_empty() && item.date > 0);
             assert!(
                 item.url.contains("?emclan=1") && item.url.contains("&emgid="),
@@ -642,19 +757,17 @@ mod tests {
                 item.excerpt
             );
         }
-        assert!(!page.screenshots.is_empty() && page.screenshots.len() <= SCREENSHOT_COUNT);
-        let shot = crate::art::url(
-            404410,
-            crate::art::ArtKind::Screenshot { index: 0, full: false },
-            &page.screenshots[0].thumbnail,
-        );
+        assert!(!screenshots.is_empty() && screenshots.len() <= SCREENSHOT_COUNT);
+        let thumbnail = &screenshots[0].thumbnail;
+        let shot = crate::art::url(404410, crate::art::ArtKind::screenshot(0, false, thumbnail), thumbnail);
         let response = http.get(&shot).send().await.unwrap();
         assert!(response.status().is_success(), "{shot}: {}", response.status());
         // Saved, so the next visit reads the disk.
         assert_eq!(read_cache(&file).unwrap().page, *page);
         // An app the store doesn't know has neither, and that isn't an error.
         let none = load(&http, 1, None).await.unwrap();
-        assert_eq!(none.page, StorePage::default());
+        assert_eq!(none.page.news, Some(Vec::new()));
+        assert_eq!(none.page.screenshots, Some(Vec::new()));
     }
 
     #[test]
@@ -665,11 +778,11 @@ mod tests {
             version: CACHE_VERSION,
             fetched: 1000,
             page: StorePage {
-                news: Vec::new(),
-                screenshots: vec![Screenshot {
+                news: Some(Vec::new()),
+                screenshots: Some(vec![Screenshot {
                     thumbnail: "a".into(),
                     full: "b".into(),
-                }],
+                }]),
             },
         };
         write_file(&file, &serde_json::to_vec(&cached).unwrap()).unwrap();
