@@ -40,6 +40,11 @@ use steam_core::store::StoreResult;
 use steam_core::syncs::{CloudAnswer, CloudState};
 use steam_core::{Achievement, Command, CommandSender, OwnedApp, Update};
 
+/// The narrowest window that docks the whole friends panel beside the page.
+/// Below it the panel would take a third of the window, so it docks as a
+/// strip of faces instead.
+const DOCK_FRIENDS_FROM: f32 = 1200.0;
+
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "warn,steam_core=info,steam_net=info".into()))
@@ -113,6 +118,9 @@ enum Message {
     /// The pointer entered (`true`) or left a library row.
     Hover(u32, library::Spot, bool),
     ToggleFriends,
+    /// Open (`true`) or close the friends list over the page, on a window
+    /// too narrow to dock it.
+    ShowFriendsList(bool),
     /// Show or hide the incoming friend requests.
     ToggleRequests,
     SetStatus(Status),
@@ -237,6 +245,8 @@ struct App {
 
     friends: Arc<FriendsView>,
     show_friends: bool,
+    /// The friends list is open over the page; only read on a narrow window.
+    friends_list_open: bool,
     requests_open: bool,
     /// What is typed in the friends panel's "add friend" field.
     add_friend: String,
@@ -305,6 +315,7 @@ impl App {
             finished: Vec::new(),
             friends: Arc::default(),
             show_friends: true,
+            friends_list_open: false,
             requests_open: false,
             add_friend: String::new(),
             chat_input: String::new(),
@@ -512,6 +523,7 @@ impl App {
                 }
             }
             Message::ToggleFriends => self.show_friends = !self.show_friends,
+            Message::ShowFriendsList(open) => self.friends_list_open = open,
             Message::ToggleRequests => self.requests_open = !self.requests_open,
             Message::SetStatus(status) => self.send(Command::SetStatus(status)),
             Message::AddFriendInput(input) => self.add_friend = input,
@@ -848,16 +860,40 @@ impl App {
         // The page and the friends panel are rounded panels on the window
         // colour, with a gutter between them and around them; the rail sits
         // flush on the window.
-        let mut panels = row![page].spacing(theme::GUTTER).height(Fill);
-        if self.show_friends {
-            panels = panels.push(friends::panel(
+        let library = self.library.as_deref().map_or(&[][..], Vec::as_slice);
+        let panel = |floating| {
+            friends::panel(
                 &self.friends,
                 &self.add_friend,
                 &self.chat_input,
                 self.requests_open,
-                self.library.as_deref().map_or(&[][..], Vec::as_slice),
-            ));
-        }
+                library,
+                floating,
+            )
+        };
+        let mut panels = row![page].spacing(theme::GUTTER).height(Fill);
+        let panels: Element<'_, Message> = match (self.show_friends, self.narrow()) {
+            (false, _) => panels.into(),
+            (true, false) => panels.push(panel(false)).into(),
+            // Docked, only the strip of faces; the list or a chat opens over
+            // the page, so opening one doesn't squeeze the page further.
+            (true, true) => {
+                panels = panels.push(friends::strip(&self.friends));
+                if self.friends_list_open || friends::chat_shown(&self.friends) {
+                    // Opaque, or a click on its empty space would reach the
+                    // page under it.
+                    iced::widget::stack![
+                        panels,
+                        container(iced::widget::opaque(panel(true)))
+                            .align_right(Fill)
+                            .height(Fill),
+                    ]
+                    .into()
+                } else {
+                    panels.into()
+                }
+            }
+        };
         let middle = row![
             shell::rail(
                 if matches!(self.page, Page::Game(_)) {
@@ -905,10 +941,16 @@ impl App {
         }
     }
 
+    /// Whether the window is too narrow to dock the friends panel beside
+    /// the page, so it shrinks to a strip of faces.
+    fn narrow(&self) -> bool {
+        self.window_size.width < DOCK_FRIENDS_FROM
+    }
+
     /// How wide the page between the rail and the friends panel is.
     pub(crate) fn page_width(&self) -> f32 {
         let friends = if self.show_friends {
-            friends::width(&self.friends) + theme::GUTTER
+            friends::width(&self.friends, self.narrow()) + theme::GUTTER
         } else {
             0.0
         };
