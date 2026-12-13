@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-13
+
 ### Added
 
+- Each release also has a build for Windows on x86-64 to download, as a zip
+  with `rusty-vapor.exe` and `THIRD-PARTY-LICENSES.txt`. It opens no console
+  window.
 - Right-click opens a menu of what you can do with the thing under the
   pointer. On a game's cover, list row or page banner: play (with every
   launch option), stop, install, pause or resume, open its page, mark it as a
@@ -226,6 +231,7 @@ The first release.
   few seconds. On Linux, a message that arrives while the window isn't focused
   shows as a desktop notification, one per friend.
 
-[Unreleased]: https://github.com/janzezno/rusty-vapor/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/janzezno/rusty-vapor/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/janzezno/rusty-vapor/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/janzezno/rusty-vapor/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/janzezno/rusty-vapor/releases/tag/v0.1.0

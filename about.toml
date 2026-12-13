@@ -1,6 +1,6 @@
 # cargo-about configuration: https://embarkstudios.github.io/cargo-about/
 # The release workflow uses it to collect the licences of the crates compiled
-# into the app and the shim (THIRD-PARTY-LICENSES.txt in the Linux archive).
+# into the app and the shim (THIRD-PARTY-LICENSES.txt in each release archive).
 
 # Keep in step with [licenses] allow in deny.toml.
 accepted = [
@@ -19,8 +19,9 @@ accepted = [
     "Unlicense",
     "Zlib",
 ]
-# The only target a release is built for.
-targets = ["x86_64-unknown-linux-gnu"]
+# The targets a release is built for. Both archives get the same list, so the
+# Linux one also names the few crates only Windows builds use.
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 # Build scripts, proc macros' build-time deps and tests are not in the binaries.
 ignore-build-dependencies = true
 ignore-dev-dependencies = true

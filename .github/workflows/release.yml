@@ -1,5 +1,6 @@
-# Builds the Linux x86-64 app and attaches it to a GitHub release. It runs when
-# a release is published, or by hand for a release that already exists.
+# Builds the app for Linux x86-64 and Windows x86-64 and attaches each to a
+# GitHub release. It runs when a release is published, or by hand for a release
+# that already exists.
 name: Release
 
 on:
@@ -61,6 +62,45 @@ jobs:
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber
+
+  windows:
+    name: Windows x86-64
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --locked cargo-about@0.9.3 --features cli
+      # The shim is a Linux library, so only the app is built. No rust-cache,
+      # for the same reason as on Linux.
+      - run: cargo build --release --locked -p app
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="rusty-vapor-$TAG-x86_64-windows"
+          mkdir -p "$name/licenses"
+          cargo about generate --workspace --locked --fail about.hbs \
+            -o "$name/THIRD-PARTY-LICENSES.txt"
+          cp target/release/rusty-vapor.exe "$name/"
+          cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name/"
+          cp crates/app/assets/fonts/*-LICENSE.txt "$name/licenses/"
+          7z a -tzip "$name.zip" "$name"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+          echo "ARCHIVE=$name.zip" >> "$GITHUB_ENV"
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}

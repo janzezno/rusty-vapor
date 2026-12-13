@@ -11,7 +11,7 @@ categories.workspace = true
 publish.workspace = true
 
 [dependencies]
-game-ipc = { version = "0.2.0", path = "../game-ipc" }
+game-ipc = { version = "0.2.1", path = "../game-ipc" }
 getrandom = "0.4.3"
 # Shrinks artwork before it is cached: JPEG covers and heroes, PNG logos.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
@@ -21,10 +21,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Cloud files are named by SHA-1. Already built for steam-content.
 sha1 = "0.11.0"
-steam-auth = { version = "0.2.0", path = "../steam-auth" }
-steam-content = { version = "0.2.0", path = "../steam-content" }
-steam-net = { version = "0.2.0", path = "../steam-net" }
-steam-proto = { version = "0.2.0", path = "../steam-proto" }
+steam-auth = { version = "0.2.1", path = "../steam-auth" }
+steam-content = { version = "0.2.1", path = "../steam-content" }
+steam-net = { version = "0.2.1", path = "../steam-net" }
+steam-proto = { version = "0.2.1", path = "../steam-proto" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "process", "net", "io-util"] }
 tracing = "0.1.44"
