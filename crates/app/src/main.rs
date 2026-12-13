@@ -311,8 +311,13 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
-        // Whatever the message, the pictures it made the page want start decoding.
-        Task::batch([task, self.art.start()])
+        // Whatever the message, the pictures it made the page want start
+        // decoding. Most messages queue none, and batching would still box a
+        // stream for each (iced 0.14 `Task::batch`), so only batch real work.
+        match self.art.start() {
+            Some(decoding) => Task::batch([task, decoding]),
+            None => task,
+        }
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
