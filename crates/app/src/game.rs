@@ -1,6 +1,7 @@
 //! A game's page: hero banner, action bar, and what to manage or see.
 
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::path::PathBuf;
 use std::process::Stdio;
 
 use iced::widget::{button, column, container, image, progress_bar, row, scrollable, space, stack, text};
@@ -14,7 +15,7 @@ use steam_core::{AppKind, OwnedApp};
 
 use crate::library::{note, small};
 use crate::shell::Page;
-use crate::ui::{ago, avatar, caps, hint, icon, icon_button, icon_label, placeholder, presence_color, seeded_color};
+use crate::ui::{ago, avatar, caps, hint, icon, icon_button, icon_label, presence_color, seeded_color};
 use crate::{App, Message, icons, theme};
 
 const HERO_HEIGHT: f32 = 280.0;
@@ -47,7 +48,9 @@ impl App {
             .into();
         };
 
-        let main = column![self.manage(app), news(), screenshots()].spacing(16).width(Fill);
+        let main = column![self.manage(app), self.news_view(appid), self.screenshots_view(appid)]
+            .spacing(16)
+            .width(Fill);
         let side = column![self.friends_playing(appid), self.achievements_view(appid)].spacing(16);
         let body: Element<'_, Message> = if self.page_width() < STACK_BELOW {
             column![main, side.width(Fill)].spacing(16).into()
@@ -241,7 +244,7 @@ impl App {
     /// why it couldn't for the game page to show.
     pub(crate) fn browse_files(&mut self, appid: u32) {
         self.browse_error = install_folder(appid)
-            .and_then(|folder| open_folder(&folder))
+            .and_then(|folder| open_external(folder.as_os_str()))
             .err()
             .map(|error| (appid, error));
     }
@@ -364,8 +367,9 @@ pub(crate) fn installed_size(appid: u32) -> Option<u64> {
     library.read_acf(appid).map(|app| app.size_on_disk)
 }
 
-/// Starts the desktop's file manager on `folder` without waiting for it.
-fn open_folder(folder: &Path) -> Result<(), String> {
+/// Opens `target`, a folder or a web address, in the desktop's file manager
+/// or browser, without waiting for it.
+pub(crate) fn open_external(target: &OsStr) -> Result<(), String> {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -374,7 +378,7 @@ fn open_folder(folder: &Path) -> Result<(), String> {
         "xdg-open"
     };
     let mut child = std::process::Command::new(opener)
-        .arg(folder)
+        .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -508,12 +512,4 @@ fn reason_under<'a>(line: text::Text<'a>) -> Element<'a, Message> {
     container(line.wrapping(text::Wrapping::WordOrGlyph))
         .width(ACTION_WIDTH)
         .into()
-}
-
-fn news<'a>() -> Element<'a, Message> {
-    placeholder(icons::NEWS, "News", "Updates and announcements from the developer.")
-}
-
-fn screenshots<'a>() -> Element<'a, Message> {
-    placeholder(icons::IMAGE, "Screenshots", "Pictures from the store page.")
 }

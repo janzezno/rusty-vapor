@@ -16,6 +16,9 @@ getrandom = "0.4.3"
 # Shrinks artwork before it is cached: JPEG covers and heroes, PNG logos.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 prost = "0.14.6"
+# News and screenshots come as JSON. Both already built for steam-net and steam-auth.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 # Cloud files are named by SHA-1. Already built for steam-content.
 sha1 = "0.11.0"
 steam-auth = { version = "0.1.0", path = "../steam-auth" }

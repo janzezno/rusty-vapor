@@ -4343,6 +4343,8 @@ dependencies = [
  "image",
  "libc",
  "prost",
+ "serde",
+ "serde_json",
  "sha1",
  "steam-auth",
  "steam-content",

@@ -42,6 +42,8 @@ use crate::launch_line::LaunchLine;
 use crate::library::{self, OwnedApp};
 use crate::social::Social;
 use crate::stats;
+// `store` is steam-auth's saved logins.
+use crate::store::{self as store_page, StoreResult, StoreSender};
 use crate::syncs::{CloudAnswer, CloudState, Link, Syncs, Target};
 
 /// Text the player typed that must stay out of logs: a password or a Steam
@@ -148,6 +150,12 @@ pub enum Command {
     WindowFocused(bool),
     /// Pictures the UI is about to draw. Each is fetched once; see [`Update::Art`].
     WantArt(Vec<(u32, ArtKind)>),
+    /// Pictures whose source the UI already has: a game's screenshots, from
+    /// its [`Update::StorePage`]. Like [`Command::WantArt`] otherwise.
+    WantPictures(Vec<ArtRequest>),
+    /// A game's news and screenshots, for its page; see [`Update::StorePage`].
+    /// Works signed out too.
+    WantStorePage(u32),
     /// Fetch this game's achievement schema and the player's unlocks.
     WantAchievements {
         appid: u32,
@@ -228,6 +236,14 @@ pub enum Update {
         bytes_per_sec: u64,
         error: Option<String>,
     },
+    /// A game's news and screenshots ([`Command::WantStorePage`]), or why
+    /// they couldn't be loaded.
+    StorePage {
+        /// The game.
+        appid: u32,
+        /// Its page, or a sentence to show instead.
+        result: StoreResult,
+    },
 }
 
 /// Cloneable handle the UI uses to send commands.
@@ -263,6 +279,12 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
                 let _ = updates.send(Update::Art(index));
             })
         };
+        let store = {
+            let updates = update_tx.clone();
+            store_page::spawn(http.clone(), move |appid, result| {
+                let _ = updates.send(Update::StorePage { appid, result });
+            })
+        };
         let client = Client {
             commands: cmd_rx,
             updates: update_tx,
@@ -275,6 +297,7 @@ pub fn spawn() -> (CommandSender, mpsc::UnboundedReceiver<Update>) {
             apps: Arc::default(),
             app_index: HashMap::new(),
             art,
+            store,
         };
         client.run().await
     });
@@ -296,6 +319,7 @@ struct Client {
     /// Where each app is in `apps`.
     app_index: HashMap<u32, usize>,
     art: ArtSender,
+    store: StoreSender,
     social: Social,
 }
 
@@ -1023,6 +1047,14 @@ impl Client {
                     })
                     .collect();
                 self.art.want(requests);
+                Changed::default()
+            }
+            Command::WantPictures(requests) => {
+                self.art.want(requests);
+                Changed::default()
+            }
+            Command::WantStorePage(appid) => {
+                self.store.want(appid);
                 Changed::default()
             }
             Command::WantAchievements { appid, request_id } => {

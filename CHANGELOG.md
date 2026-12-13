@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never ran here. On Windows they use the system's user folders, including
   redirected ones. A save missing here before a game starts is downloaded
   again rather than deleted from the cloud.
+- A game's page shows the developer's latest announcements and the store
+  page's screenshots in place of the "Coming later" cards. An announcement
+  opens in the browser. A screenshot opens large over the page; the arrow
+  keys step through them and Esc closes it. Both are fetched when the page
+  opens and kept on this computer for six hours.
 
 ### Fixed
 

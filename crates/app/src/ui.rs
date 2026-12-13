@@ -101,33 +101,6 @@ pub fn initial(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The "Coming later" pill on placeholders.
-pub fn soon<'a>() -> Element<'a, Message> {
-    tag("Coming later", theme::MUTED)
-}
-
-/// A block standing in for a feature that isn't built yet.
-pub fn placeholder<'a>(code: char, title: &'a str, blurb: &'a str) -> Element<'a, Message> {
-    container(
-        column![
-            row![
-                icon(code, 18).style(theme::muted),
-                text(title).size(theme::BODY_SIZE).font(theme::SEMIBOLD),
-                space().width(Fill),
-                soon(),
-            ]
-            .spacing(10)
-            .align_y(Center),
-            text(blurb).size(theme::META).style(theme::muted),
-        ]
-        .spacing(8),
-    )
-    .padding(16)
-    .width(Fill)
-    .style(theme::placeholder)
-    .into()
-}
-
 /// A page's title, with an optional line under it.
 pub fn page_title<'a>(title: &'a str, subtitle: Option<String>) -> Element<'a, Message> {
     let mut header = column![text(title).size(theme::TITLE).font(theme::BOLD)].spacing(2);
@@ -226,7 +199,9 @@ pub fn ago(now: u64, then: u64) -> String {
 }
 
 /// `content` in a card over `base`, which is dimmed. A press outside the
-/// card sends `on_close`; presses inside it go no further.
+/// card sends `on_close`; presses inside it go no further. `base` is the
+/// stack's first layer, so a page that is also drawn as the first layer of
+/// a stack keeps its widget state while the dialog is open.
 pub fn modal<'a>(
     base: impl Into<Element<'a, Message>>,
     content: impl Into<Element<'a, Message>>,

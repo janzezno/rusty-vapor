@@ -225,17 +225,7 @@ pub fn login_backdrop(_theme: &Theme) -> container::Style {
     }
 }
 
-/// A box for things that aren't built yet: dashed in spirit, quiet in colour.
-pub fn placeholder(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Color { a: 0.4, ..RAISED }.into()),
-        border: border::rounded(PANEL_RADIUS).color(BORDER).width(1),
-        text_color: Some(MUTED),
-        ..container::Style::default()
-    }
-}
-
-/// A small rounded label, such as "Coming later" or "Windows".
+/// A small rounded label, such as "Windows".
 pub fn pill(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Color { a: 0.16, ..color }.into()),
@@ -614,6 +604,36 @@ pub fn list_row(_theme: &Theme, status: button::Status) -> button::Style {
         background,
         text_color: TEXT,
         border: border::rounded(RADIUS),
+        ..button::Style::default()
+    }
+}
+
+/// A clickable row on a card (news): [`list_row`] a step lighter, so the
+/// hover shows on the card's colour.
+pub fn card_row(_theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => Some(RAISED_HOVER.into()),
+        _ => None,
+    };
+    button::Style {
+        background,
+        text_color: TEXT,
+        border: border::rounded(RADIUS),
+        ..button::Style::default()
+    }
+}
+
+/// A picture to click (screenshots): outlined while the pointer is on it,
+/// as covers are ([`card_frame`]).
+pub fn thumbnail(_theme: &Theme, status: button::Status) -> button::Style {
+    let color = match status {
+        button::Status::Hovered | button::Status::Pressed => Color { a: 0.55, ..TEXT },
+        _ => Color::TRANSPARENT,
+    };
+    button::Style {
+        background: None,
+        text_color: TEXT,
+        border: border::rounded(RADIUS + 2.0).color(color).width(2),
         ..button::Style::default()
     }
 }
