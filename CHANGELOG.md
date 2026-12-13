@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Right-click opens a menu of what you can do with the thing under the
+  pointer. On a game's cover, list row or page banner: play (with every
+  launch option), stop, install, pause or resume, open its page, mark it as a
+  favourite, Properties, browse its files, verify them, view it in the store,
+  copy its app ID, and uninstall (asking first). On a screenshot: view it
+  larger, open the full-size picture in the browser, or copy its link. On
+  news, a friend, a friend request, a chat message or a download: the matching
+  actions, including copying a friend code or a message's text.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

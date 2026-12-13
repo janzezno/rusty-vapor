@@ -5,6 +5,7 @@
 
 mod clock;
 mod cloud;
+mod context_menu;
 mod downloads;
 mod friends;
 mod game;
@@ -12,6 +13,7 @@ mod grid;
 mod icons;
 mod library;
 mod login;
+mod menus;
 mod pictures;
 mod properties;
 mod settings;
@@ -91,6 +93,9 @@ enum Message {
     /// Ask before uninstalling (`Some`), or drop the question (`None`).
     AskUninstall(Option<u32>),
     Uninstall(u32),
+    /// Open the game's Properties dialog already asking whether to
+    /// uninstall it, for menus away from its row.
+    AskUninstallInDialog(u32),
     /// Open the game's install folder in the file manager.
     BrowseFiles(u32),
     /// Check the game's files and repair what doesn't match.
@@ -139,6 +144,8 @@ enum Message {
     CloudAnswer(u32, CloudAnswer),
     /// Open a web page in the browser.
     OpenLink(String),
+    /// Put text on the clipboard, from a right-click menu.
+    CopyText(String),
     /// Show one of a game's screenshots large, by its place on the store
     /// page, or close the viewer (`None`).
     ShowScreenshot(Option<(u32, usize)>),
@@ -425,6 +432,12 @@ impl App {
                 self.confirm_uninstall = None;
                 self.send(Command::Uninstall(appid));
             }
+            Message::AskUninstallInDialog(appid) => {
+                // Opening the dialog clears any question, so ask after.
+                let task = self.open_properties(appid);
+                self.confirm_uninstall = Some(appid);
+                return task;
+            }
             Message::BrowseFiles(appid) => self.browse_files(appid),
             Message::Verify(appid) => self.send(Command::Verify(appid)),
             Message::Launch(appid, option) => self.send(Command::Launch { appid, option }),
@@ -514,6 +527,8 @@ impl App {
                 self.chat_input.clear();
                 self.send(Command::OpenChat(friend));
                 if friend.is_some() {
+                    // It can be opened from a game's page with the panel hidden.
+                    self.show_friends = true;
                     return operation::focus(friends::chat_input_id());
                 }
             }
@@ -544,6 +559,7 @@ impl App {
                     tracing::warn!(%err, "could not open a link");
                 }
             }
+            Message::CopyText(text) => return iced::clipboard::write(text),
             Message::ShowScreenshot(shown) => {
                 self.screenshot = shown;
                 self.want_page_art();
@@ -839,6 +855,7 @@ impl App {
                 &self.add_friend,
                 &self.chat_input,
                 self.requests_open,
+                self.library.as_deref().map_or(&[][..], Vec::as_slice),
             ));
         }
         let middle = row![
@@ -994,8 +1011,12 @@ fn escape_pressed(event: iced::Event, _status: iced::event::Status, _window: ice
 
 /// Esc, which closes the screenshot viewer, and the arrow keys, which step
 /// through the screenshots.
-fn viewer_key(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
+fn viewer_key(event: iced::Event, status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
     use iced::keyboard::key::Named;
+    // An Esc that closed a right-click menu on the screenshot stops there.
+    if status == iced::event::Status::Captured {
+        return None;
+    }
     let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
         key: iced::keyboard::Key::Named(key),
         ..

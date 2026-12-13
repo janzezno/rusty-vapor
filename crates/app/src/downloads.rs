@@ -8,6 +8,7 @@ use iced::{Center, ContentFit, Element, Fill};
 use steam_core::art::ArtKind;
 use steam_core::installer::{InstallState, VerifyResult};
 
+use crate::context_menu::context_menu;
 use crate::library::{human_size, note, small};
 use crate::ui::{caps, hint, icon, icon_button, icon_label, one_line, page_title, seeded_color};
 use crate::{App, Message, icons, speed, theme};
@@ -354,7 +355,8 @@ impl App {
         } else {
             column![picture, info.width(Fill)].into()
         };
-        container(content).clip(true).style(theme::card).into()
+        let card = container(content).clip(true).style(theme::card);
+        context_menu(u64::from(appid), card, move || self.download_menu(appid))
     }
 
     /// The download speed now and at its peak, the disk write speed, and the
@@ -459,7 +461,7 @@ impl App {
         status: Element<'a, Message>,
         actions: Element<'a, Message>,
     ) -> Element<'a, Message> {
-        container(
+        let row = container(
             row![
                 self.small_icon(appid),
                 column![
@@ -473,8 +475,8 @@ impl App {
             .spacing(12)
             .align_y(Center),
         )
-        .padding([6, 8])
-        .into()
+        .padding([6, 8]);
+        context_menu(u64::from(appid), row, move || self.download_menu(appid))
     }
 }
 

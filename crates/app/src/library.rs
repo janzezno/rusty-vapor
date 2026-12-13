@@ -14,6 +14,7 @@ use steam_core::installer::InstallState;
 use steam_core::launch::{self, LaunchOption};
 use steam_core::{AppKind, OwnedApp};
 
+use crate::context_menu::context_menu;
 use crate::pictures::Pictures;
 use crate::shell::Page;
 use crate::ui::{caps, hint, icon, icon_button, icon_label, one_line, page_title, seeded_color, tag};
@@ -437,9 +438,14 @@ impl App {
         let total = self.visible.len();
         let std::ops::Range { start: first, end } = self.rows_in_view();
 
-        let rows = self.visible[first..end]
-            .iter()
-            .map(|&i| app_row(&apps[i], &self.row_state(apps[i].appid, Spot::List)));
+        let rows = self.visible[first..end].iter().map(|&i| {
+            let id = apps[i].appid;
+            context_menu(
+                u64::from(id),
+                app_row(&apps[i], &self.row_state(id, Spot::List)),
+                move || self.game_menu(id, false),
+            )
+        });
         let content = column![space().height(first as f32 * ROW_HEIGHT)]
             .extend(rows)
             .push(space().height((total - end) as f32 * ROW_HEIGHT))

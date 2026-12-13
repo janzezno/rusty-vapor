@@ -301,6 +301,31 @@ pub fn tooltip(_theme: &Theme) -> container::Style {
     }
 }
 
+/// A right-click menu: a dark card with the tooltip's drop shadow, so it
+/// reads as floating over whatever is under it.
+pub fn menu(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(SURFACE_LOW.into()),
+        ..tooltip(theme)
+    }
+}
+
+/// One item in a right-click menu: [`list_row`], in red for `danger` and
+/// muted while it can't be picked.
+pub fn menu_item(danger: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let text_color = match status {
+            button::Status::Disabled => FAINT,
+            _ if danger => DANGER,
+            _ => TEXT,
+        };
+        button::Style {
+            text_color,
+            ..list_row(theme, status)
+        }
+    }
+}
+
 /// A cover standing in for art Steam doesn't have: `color` fading to dark.
 pub fn tile(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
