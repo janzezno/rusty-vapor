@@ -290,7 +290,7 @@ impl App {
             parts.push(tool.clone());
         }
         if parts.is_empty() {
-            "Default launch options".into()
+            "Starts with its default settings".into()
         } else {
             parts.join(" · ")
         }

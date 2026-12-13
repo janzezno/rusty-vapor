@@ -133,7 +133,15 @@ impl App {
                 ..
             })
         );
-        let platform = if windows { "Windows" } else { Platform::current().name() };
+        let platform = match if windows {
+            Platform::Windows
+        } else {
+            Platform::current()
+        } {
+            Platform::Windows => "Windows",
+            Platform::MacOs => "macOS",
+            Platform::Linux => "Linux",
+        };
 
         let fact = |label: &str, value: String| {
             // A value keeps to one line: the row wraps whole facts instead.
@@ -146,6 +154,8 @@ impl App {
             ]
             .spacing(4)
         };
+        // A dash alone doesn't say why nothing is known, so say it on hover.
+        let unknown = |label: &str, why: &'static str| -> Element<'a, Message> { hint(fact(label, "—".into()), why) };
         // The facts take what room is left and wrap on to more lines on a
         // narrow page instead of pushing the icons off the edge.
         let facts = row![
@@ -157,13 +167,11 @@ impl App {
                     .map_or_else(|| "—".into(), |&bytes| crate::library::human_size(bytes)),
             ),
             // Only starts from rusty-vapor are known; "—" for none yet.
-            fact(
-                "Last played",
-                self.last_played
-                    .get(&app.appid)
-                    .map_or_else(|| "—".into(), |&when| ago(steam_core::played::now(), when)),
-            ),
-            fact("Playtime", "—".into()),
+            match self.last_played.get(&app.appid) {
+                Some(&when) => fact("Last played", ago(steam_core::played::now(), when)).into(),
+                None => unknown("Last played", "Only games started from rusty-vapor are recorded."),
+            },
+            unknown("Playtime", "rusty-vapor doesn't track playtime yet."),
             fact(
                 "Achievements",
                 self.achievements
