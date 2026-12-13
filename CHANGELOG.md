@@ -7,20 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 
-- Each release has a build for Linux on x86-64 to download, with the app and
-  its `libsteamclient.so` together in one archive. The archive includes
-  `THIRD-PARTY-LICENSES.txt` with the licence of every crate built into them.
 - The heart on a game's page marks it as a favourite, and pressing it again
   unmarks it. Once a game is a favourite, the library gets a **Favourites**
   chip and a Favourites shelf of covers above the Installed one; the games
-  stay in the full grid too. Favourites are kept on this computer, in `favourites.vdf` next to the
-  play times, and survive signing out.
-- The library's "Tools & DLC" checkbox is now a row of toggles for Games, DLC,
-  Demos, Software and Tools. Games, DLC and demos are listed by default and
-  tools and software are left out. DLC is listed right after its game, like
-  demos.
+  stay in the full grid too. Favourites are kept on this computer, in
+  `favourites.vdf` next to the play times, and survive signing out.
 - **Properties** on a game's page, and a gear on its row in the List view,
   open a dialog with the game's launch options, which way Play starts it, its
   compatibility tool, and its installed files (size, folder, browse, verify
@@ -39,10 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a pause button. A paused download stays on the banner, with a resume
   button, until another game starts downloading. Hovering a bar of the graph
   shows the download and disk write speeds for those seconds.
-- The speed shown for a download, in the status bar and on the library and
-  game pages, is now the download speed from the servers. It was the speed
-  files were written to disk, which runs higher because downloads are
-  compressed.
 - Saves made through Steam Cloud's API are synced with Steam Cloud while
   you're signed in: before a game starts, so it gets saves made on other
   computers, and after it exits. When the saves changed both here and in the
@@ -60,6 +51,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opens in the browser. A screenshot opens large over the page; the arrow
   keys step through them and Esc closes it. Both are fetched when the page
   opens and kept on this computer for six hours.
+
+### Changed
+
+- The library's "Tools & DLC" checkbox is now a row of toggles for Games, DLC,
+  Demos, Software and Tools. Games, DLC and demos are listed by default and
+  tools and software are left out. DLC is listed right after its game, like
+  demos.
+- The speed shown for a download, in the status bar and on the library and
+  game pages, is now the download speed from the servers. It was the speed
+  files were written to disk, which runs higher because downloads are
+  compressed.
+- The Linux download now includes `THIRD-PARTY-LICENSES.txt`, with the
+  licence of every crate built into the app and `libsteamclient.so`.
 
 ### Fixed
 
@@ -187,5 +191,6 @@ The first release.
   few seconds. On Linux, a message that arrives while the window isn't focused
   shows as a desktop notification, one per friend.
 
-[Unreleased]: https://github.com/janzezno/rusty-vapor/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/janzezno/rusty-vapor/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/janzezno/rusty-vapor/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/janzezno/rusty-vapor/releases/tag/v0.1.0
