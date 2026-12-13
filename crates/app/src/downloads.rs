@@ -192,7 +192,7 @@ impl App {
     fn active_card<'a>(&'a self, appid: u32, state: &'a InstallState, with_speed: bool) -> Element<'a, Message> {
         let art = |kind| self.art.get(&(appid, kind));
         let backdrop: Element<'a, Message> = match art(ArtKind::Hero).or(art(ArtKind::Cover)) {
-            Some(path) => image(image::Handle::from_path(path))
+            Some(handle) => image(handle)
                 .width(Fill)
                 .height(HERO_HEIGHT)
                 .content_fit(ContentFit::Cover)
@@ -204,10 +204,7 @@ impl App {
                 .into(),
         };
         let title: Element<'a, Message> = match art(ArtKind::Logo) {
-            Some(path) => image(image::Handle::from_path(path))
-                .height(64)
-                .content_fit(ContentFit::ScaleDown)
-                .into(),
+            Some(handle) => image(handle).height(64).content_fit(ContentFit::ScaleDown).into(),
             None => text(self.app_name(appid)).size(theme::SECTION).font(theme::BOLD).into(),
         };
 
@@ -382,7 +379,7 @@ impl App {
     /// The small icon of a game, or a tile in its colour.
     fn small_icon<'a>(&'a self, appid: u32) -> Element<'a, Message> {
         match self.art.get(&(appid, ArtKind::Icon)) {
-            Some(path) => image(image::Handle::from_path(path))
+            Some(handle) => image(handle)
                 .width(ICON_SIZE)
                 .height(ICON_SIZE)
                 .border_radius(theme::RADIUS)

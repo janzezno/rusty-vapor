@@ -72,7 +72,7 @@ impl App {
     fn hero<'a>(&'a self, app: &'a OwnedApp) -> Element<'a, Message> {
         let art = |kind| self.art.get(&(app.appid, kind));
         let backdrop: Element<'a, Message> = match art(ArtKind::Hero).or(art(ArtKind::Cover)) {
-            Some(path) => image(image::Handle::from_path(path))
+            Some(handle) => image(handle)
                 .width(Fill)
                 .height(HERO_HEIGHT)
                 .content_fit(ContentFit::Cover)
@@ -84,10 +84,7 @@ impl App {
                 .into(),
         };
         let title: Element<'a, Message> = match art(ArtKind::Logo) {
-            Some(path) => image(image::Handle::from_path(path))
-                .height(110)
-                .content_fit(ContentFit::ScaleDown)
-                .into(),
+            Some(handle) => image(handle).height(110).content_fit(ContentFit::ScaleDown).into(),
             None => text(&app.name).size(theme::TITLE).font(theme::BOLD).into(),
         };
         stack![

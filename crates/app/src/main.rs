@@ -12,6 +12,7 @@ mod grid;
 mod icons;
 mod library;
 mod login;
+mod pictures;
 mod properties;
 mod settings;
 mod shell;
@@ -26,7 +27,7 @@ use iced::futures::SinkExt;
 use iced::widget::{column, container, operation, qr_code, row, scrollable, text};
 use iced::{Element, Fill, Size, Subscription, Task};
 use shell::{Account, DownloadSummary, Page};
-use steam_core::art::{ArtIndex, ArtKind};
+use steam_core::art::ArtKind;
 use steam_core::client::Secret;
 use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
@@ -119,6 +120,8 @@ enum Message {
     WindowFocused(bool),
     /// The window's new width, for pages that change layout when narrow.
     WindowResized(f32),
+    /// A picture finished decoding, from this file; `None` when it couldn't be.
+    Decoded((u32, ArtKind), std::path::PathBuf, Option<pictures::Picture>),
     /// Open a game's Properties dialog.
     OpenProperties(u32),
     /// Close it, keeping the launch options if they read.
@@ -199,8 +202,8 @@ struct App {
     verified: HashMap<u32, VerifyResult>,
     /// The library row under the pointer.
     hovered: Option<(u32, library::Spot)>,
-    /// Pictures on disk.
-    art: Arc<ArtIndex>,
+    /// Pictures on disk, and the decoded ones.
+    art: pictures::Pictures,
     /// Pictures already asked for, so each is asked for once.
     art_requested: HashSet<(u32, ArtKind)>,
     achievements: HashMap<u32, Result<Vec<Achievement>, String>>,
@@ -269,7 +272,7 @@ impl App {
             browse_error: None,
             verified: HashMap::new(),
             hovered: None,
-            art: Arc::default(),
+            art: pictures::Pictures::default(),
             art_requested: HashSet::new(),
             achievements: HashMap::new(),
             achievement_requests: HashMap::new(),
@@ -307,6 +310,12 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        // Whatever the message, the pictures it made the page want start decoding.
+        Task::batch([task, self.art.start()])
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ClientReady(client) => self.client = Some(client),
             Message::Client(update) => return self.on_client(update),
@@ -441,7 +450,7 @@ impl App {
                 self.confirm_uninstall = None;
                 self.browse_error = None;
                 self.remember_size(appid);
-                self.want_these([ArtKind::Hero, ArtKind::Logo, ArtKind::Cover].map(|kind| (appid, kind)));
+                self.want_page_art();
                 self.request_achievements(appid);
             }
             Message::RefreshAchievements(appid) => {
@@ -453,8 +462,7 @@ impl App {
                 match page {
                     // The list is rebuilt from the top when it comes back.
                     Page::Library => return self.scroll_to_top(),
-                    Page::Downloads => self.want_these(self.downloads_art()),
-                    _ => {}
+                    Page::Downloads | Page::Game(_) | Page::Settings => self.want_page_art(),
                 }
             }
             Message::Hover(appid, spot, true) => self.hovered = Some((appid, spot)),
@@ -504,6 +512,7 @@ impl App {
             }
             Message::WindowFocused(focused) => self.send(Command::WindowFocused(focused)),
             Message::WindowResized(width) => self.window_width = width,
+            Message::Decoded(key, path, picture) => self.art.insert(key, path, picture),
         }
         Task::none()
     }
@@ -623,7 +632,10 @@ impl App {
                 return self.refilter();
             }
             Update::Friends(friends) => self.friends = friends,
-            Update::Art(art) => self.art = art,
+            Update::Art(art) => {
+                self.art.set_index(art);
+                self.want_page_art();
+            }
             Update::Achievements {
                 appid,
                 request_id,
@@ -823,11 +835,27 @@ impl App {
         self.window_width - shell::RAIL_WIDTH - friends - theme::GUTTER
     }
 
-    /// Asks for the pictures not on disk and not asked for yet.
+    /// Asks for the pictures the open page draws: [`App::want_art`] for the
+    /// library, [`App::want_these`] for the others.
+    fn want_page_art(&mut self) {
+        match self.page {
+            Page::Library => self.want_art(),
+            Page::Game(appid) => {
+                self.want_these([ArtKind::Hero, ArtKind::Logo, ArtKind::Cover].map(|kind| (appid, kind)))
+            }
+            Page::Downloads => self.want_these(self.downloads_art()),
+            Page::Settings => self.art.want([]),
+        }
+    }
+
+    /// Decodes `ids`, the pictures the open page draws, and asks for those
+    /// not on disk and not asked for yet.
     fn want_these(&mut self, ids: impl IntoIterator<Item = (u32, ArtKind)>) {
+        let ids: Vec<_> = ids.into_iter().collect();
+        self.art.want(ids.iter().copied());
         let wanted: Vec<_> = ids
             .into_iter()
-            .filter(|id| !self.art.contains_key(id) && self.art_requested.insert(*id))
+            .filter(|id| !self.art.on_disk(id) && self.art_requested.insert(*id))
             .collect();
         if !wanted.is_empty() {
             self.send(Command::WantArt(wanted));

@@ -360,7 +360,7 @@ fn card<'a>(
 
     let art = |kind| state.art.get(&(app.appid, kind));
     let cover: Element<'a, Message> = match (art(ArtKind::Cover), art(ArtKind::Hero)) {
-        (Some(path), _) => image(image::Handle::from_path(path))
+        (Some(handle), _) => image(handle)
             .width(width)
             .height(height)
             .content_fit(ContentFit::Cover)
@@ -368,7 +368,7 @@ fn card<'a>(
             .opacity(opacity)
             .into(),
         (None, Some(hero)) => stack![
-            image(image::Handle::from_path(hero))
+            image(hero)
                 .width(width)
                 .height(height)
                 .content_fit(ContentFit::Cover)
@@ -443,7 +443,7 @@ fn hero_card<'a>(
     let height = SHELF_HEIGHT + CAPTION;
     let art = |kind| state.art.get(&(app.appid, kind));
     let backdrop: Element<'a, Message> = match art(ArtKind::Hero).or(art(ArtKind::Cover)) {
-        Some(path) => image(image::Handle::from_path(path))
+        Some(handle) => image(handle)
             .width(width)
             .height(height)
             .content_fit(ContentFit::Cover)
@@ -456,7 +456,7 @@ fn hero_card<'a>(
             .into(),
     };
     let title: Element<'a, Message> = match art(ArtKind::Logo) {
-        Some(path) => image(image::Handle::from_path(path))
+        Some(handle) => image(handle)
             .height(HERO_LOGO)
             .content_fit(ContentFit::ScaleDown)
             .into(),

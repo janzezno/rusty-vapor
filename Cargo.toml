@@ -12,7 +12,8 @@ keywords = ["steam", "client", "gaming"]
 categories = ["games"]
 publish = false
 
-# Crypto and compression are painfully slow unoptimized; build them with
+# Crypto, compression and image decoding are painfully slow unoptimized
+# (a screen of covers took about a second to decode); build them with
 # optimizations even in debug builds.
 [profile.dev.package]
 crypto-bigint.opt-level = 3
@@ -21,3 +22,6 @@ flate2.opt-level = 3
 aes.opt-level = 3
 lzma-rs.opt-level = 3
 zstd-sys.opt-level = 3
+image.opt-level = 3
+zune-jpeg.opt-level = 3
+png.opt-level = 3
