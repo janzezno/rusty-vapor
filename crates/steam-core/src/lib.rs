@@ -31,6 +31,7 @@ pub mod runner;
 pub mod social;
 pub mod stats;
 pub mod steam_home;
+pub mod store;
 pub mod syncs;
 pub mod tickets;
 pub mod vdf;

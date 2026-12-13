@@ -27,6 +27,7 @@ Early. Working today:
   On Linux and macOS, games without a native build get their Windows build
   (marked "Windows version"). The Downloads page shows the current download
   with a graph of its network and disk speeds.
+- A page for each game with its latest announcements and store screenshots.
 - A Properties dialog for each game: launch options, how Play starts it, its
   compatibility tool, and its installed files (size, browse the folder, verify
   files, uninstall). Verifying downloads again only what is damaged or missing.

@@ -17,6 +17,7 @@ mod properties;
 mod settings;
 mod shell;
 mod speed;
+mod store_page;
 mod theme;
 mod ui;
 
@@ -27,12 +28,13 @@ use iced::futures::SinkExt;
 use iced::widget::{column, container, operation, qr_code, row, scrollable, text};
 use iced::{Element, Fill, Size, Subscription, Task};
 use shell::{Account, DownloadSummary, Page};
-use steam_core::art::ArtKind;
+use steam_core::art::{ArtKind, ArtRequest};
 use steam_core::client::Secret;
 use steam_core::friends::{FriendsView, Status};
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::{InstallState, VerifyResult};
 use steam_core::launch::LaunchOption;
+use steam_core::store::StoreResult;
 use steam_core::syncs::{CloudAnswer, CloudState};
 use steam_core::{Achievement, Command, CommandSender, OwnedApp, Update};
 
@@ -118,8 +120,9 @@ enum Message {
     ChatInput(String),
     SendChat,
     WindowFocused(bool),
-    /// The window's new width, for pages that change layout when narrow.
-    WindowResized(f32),
+    /// The window's new size, for pages that change layout when narrow and
+    /// for the screenshot viewer.
+    WindowResized(Size),
     /// A picture finished decoding, from this file; `None` when it couldn't be.
     Decoded((u32, ArtKind), std::path::PathBuf, Option<pictures::Picture>),
     /// Open a game's Properties dialog.
@@ -134,6 +137,14 @@ enum Message {
     SetStartOption(u32, Option<LaunchOption>),
     /// The player's answer to a game's Steam Cloud question.
     CloudAnswer(u32, CloudAnswer),
+    /// Open a web page in the browser.
+    OpenLink(String),
+    /// Show one of a game's screenshots large, by its place on the store
+    /// page, or close the viewer (`None`).
+    ShowScreenshot(Option<(u32, usize)>),
+    /// The arrow keys in the screenshot viewer: the next one (`true`) or
+    /// the one before.
+    StepScreenshot(bool),
 }
 
 enum Screen {
@@ -178,7 +189,7 @@ struct App {
     scrolled_to_end: bool,
     viewport_height: f32,
     viewport_width: f32,
-    window_width: f32,
+    window_size: Size,
 
     installs: Arc<HashMap<u32, InstallState>>,
     games: Arc<HashMap<u32, GameState>>,
@@ -208,6 +219,10 @@ struct App {
     art_requested: HashSet<(u32, ArtKind)>,
     achievements: HashMap<u32, Result<Vec<Achievement>, String>>,
     achievement_requests: HashMap<u32, u64>,
+    /// Each game's news and screenshots, once its page has asked.
+    store_pages: HashMap<u32, StoreResult>,
+    /// The screenshot the viewer shows: the game and its place on the store page.
+    screenshot: Option<(u32, usize)>,
     next_achievement_request: u64,
     page: Page,
     /// Apps whose download finished since the app started, oldest first.
@@ -260,7 +275,7 @@ impl App {
             scrolled_to_end: false,
             viewport_height: 600.0,
             viewport_width: 800.0,
-            window_width: 1280.0,
+            window_size: Size::new(1280.0, 800.0),
             installs: Arc::default(),
             games: Arc::default(),
             cloud: Arc::default(),
@@ -276,6 +291,8 @@ impl App {
             art_requested: HashSet::new(),
             achievements: HashMap::new(),
             achievement_requests: HashMap::new(),
+            store_pages: HashMap::new(),
+            screenshot: None,
             next_achievement_request: 0,
             page: Page::Library,
             finished: Vec::new(),
@@ -455,6 +472,9 @@ impl App {
                 self.confirm_uninstall = None;
                 self.browse_error = None;
                 self.remember_size(appid);
+                self.screenshot = None;
+                // Answered from memory or disk while the last fetch is fresh.
+                self.send(Command::WantStorePage(appid));
                 self.want_page_art();
                 self.request_achievements(appid);
             }
@@ -464,6 +484,7 @@ impl App {
             Message::Navigate(page) => {
                 self.page = page;
                 self.hovered = None;
+                self.screenshot = None;
                 match page {
                     // The list is rebuilt from the top when it comes back.
                     Page::Library => return self.scroll_to_top(),
@@ -516,8 +537,27 @@ impl App {
                 }
             }
             Message::WindowFocused(focused) => self.send(Command::WindowFocused(focused)),
-            Message::WindowResized(width) => self.window_width = width,
+            Message::WindowResized(size) => self.window_size = size,
             Message::Decoded(key, path, picture) => self.art.insert(key, path, picture),
+            Message::OpenLink(url) => {
+                if let Err(err) = game::open_external(url.as_ref()) {
+                    tracing::warn!(%err, "could not open a link");
+                }
+            }
+            Message::ShowScreenshot(shown) => {
+                self.screenshot = shown;
+                self.want_page_art();
+            }
+            Message::StepScreenshot(forward) => {
+                if let Some((appid, index)) = self.screenshot {
+                    let count = self.screenshots(appid).len();
+                    let next = if forward { index + 1 } else { index.wrapping_sub(1) };
+                    if next < count {
+                        self.screenshot = Some((appid, next));
+                        self.want_page_art();
+                    }
+                }
+            }
         }
         Task::none()
     }
@@ -660,6 +700,12 @@ impl App {
                 };
                 self.bandwidth_error = error;
             }
+            Update::StorePage { appid, result } => {
+                self.store_pages.insert(appid, result);
+                if self.page == Page::Game(appid) {
+                    self.want_page_art();
+                }
+            }
             Update::Disconnected(text) => {
                 self.banner = Some(text);
                 for appid in self.achievement_requests.keys() {
@@ -696,8 +742,10 @@ impl App {
         } else {
             Subscription::none()
         };
-        // Only while the dialog is up, so Esc costs nothing otherwise.
-        let escape = if self.properties.is_some() {
+        // Only while the dialog or the viewer is up, so keys cost nothing otherwise.
+        let escape = if self.screenshot.is_some() {
+            iced::event::listen_with(viewer_key)
+        } else if self.properties.is_some() {
             iced::event::listen_with(escape_pressed)
         } else {
             Subscription::none()
@@ -824,9 +872,19 @@ impl App {
                 Message::CloudAnswer(appid, CloudAnswer::Dismiss),
             );
         }
+        if let Some((appid, index)) = self.screenshot {
+            return ui::modal(
+                window,
+                self.screenshot_viewer(appid, index),
+                Message::ShowScreenshot(None),
+            );
+        }
         match &self.properties {
             Some(state) => ui::modal(window, self.properties_view(state), Message::CloseProperties),
-            None => window.into(),
+            // In a stack like the dialogs', so opening one keeps the page's
+            // widget state, such as how far it is scrolled: iced matches
+            // state by the tree's shape, and a new shape starts it afresh.
+            None => iced::widget::stack![window].into(),
         }
     }
 
@@ -837,7 +895,7 @@ impl App {
         } else {
             0.0
         };
-        self.window_width - shell::RAIL_WIDTH - friends - theme::GUTTER
+        self.window_size.width - shell::RAIL_WIDTH - friends - theme::GUTTER
     }
 
     /// Asks for the pictures the open page draws: [`App::want_art`] for the
@@ -846,7 +904,11 @@ impl App {
         match self.page {
             Page::Library => self.want_art(),
             Page::Game(appid) => {
-                self.want_these([ArtKind::Hero, ArtKind::Logo, ArtKind::Cover].map(|kind| (appid, kind)))
+                let mut ids: Vec<_> = [ArtKind::Hero, ArtKind::Logo, ArtKind::Cover]
+                    .map(|kind| (appid, kind))
+                    .into();
+                ids.extend(self.store_art(appid));
+                self.want_these(ids);
             }
             Page::Downloads => self.want_these(self.downloads_art()),
             Page::Settings => self.art.want([]),
@@ -858,12 +920,26 @@ impl App {
     fn want_these(&mut self, ids: impl IntoIterator<Item = (u32, ArtKind)>) {
         let ids: Vec<_> = ids.into_iter().collect();
         self.art.want(ids.iter().copied());
-        let wanted: Vec<_> = ids
+        let (shots, wanted): (Vec<_>, Vec<_>) = ids
             .into_iter()
             .filter(|id| !self.art.on_disk(id) && self.art_requested.insert(*id))
-            .collect();
+            .partition(|(_, kind)| matches!(kind, ArtKind::Screenshot { .. }));
         if !wanted.is_empty() {
             self.send(Command::WantArt(wanted));
+        }
+        // The client knows where app info art is; screenshots come from the store page.
+        let shots: Vec<_> = shots
+            .into_iter()
+            .filter_map(|(appid, kind)| {
+                Some(ArtRequest {
+                    appid,
+                    kind,
+                    source: self.shot_source(appid, kind)?,
+                })
+            })
+            .collect();
+        if !shots.is_empty() {
+            self.send(Command::WantPictures(shots));
         }
     }
 
@@ -896,8 +972,8 @@ fn window_event(event: iced::Event, _status: iced::event::Status, _window: iced:
     match event {
         iced::Event::Window(iced::window::Event::Focused) => Some(Message::WindowFocused(true)),
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowFocused(false)),
-        iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowResized(size.width)),
-        iced::Event::Window(iced::window::Event::Opened { size, .. }) => Some(Message::WindowResized(size.width)),
+        iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowResized(size)),
+        iced::Event::Window(iced::window::Event::Opened { size, .. }) => Some(Message::WindowResized(size)),
         _ => None,
     }
 }
@@ -912,6 +988,25 @@ fn escape_pressed(event: iced::Event, _status: iced::event::Status, _window: ice
             key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
             ..
         }) => Some(Message::CloseProperties),
+        _ => None,
+    }
+}
+
+/// Esc, which closes the screenshot viewer, and the arrow keys, which step
+/// through the screenshots.
+fn viewer_key(event: iced::Event, _status: iced::event::Status, _window: iced::window::Id) -> Option<Message> {
+    use iced::keyboard::key::Named;
+    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key: iced::keyboard::Key::Named(key),
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    match key {
+        Named::Escape => Some(Message::ShowScreenshot(None)),
+        Named::ArrowLeft => Some(Message::StepScreenshot(false)),
+        Named::ArrowRight => Some(Message::StepScreenshot(true)),
         _ => None,
     }
 }
@@ -932,6 +1027,77 @@ fn client_worker() -> impl iced::futures::Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn store_page_with(screenshots: usize) -> Update {
+        let shot = |i| steam_core::store::Screenshot {
+            thumbnail: format!("ss_{i}.600x338.jpg"),
+            full: format!("ss_{i}.1920x1080.jpg"),
+        };
+        Update::StorePage {
+            appid: 7,
+            result: Ok(Arc::new(steam_core::store::StorePage {
+                news: Some(Vec::new()),
+                screenshots: Some((0..screenshots).map(shot).collect()),
+            })),
+        }
+    }
+
+    #[test]
+    fn the_viewer_steps_within_the_screenshots() {
+        let mut app = App::new();
+        let _ = app.on_client(store_page_with(2));
+        let _ = app.handle(Message::ShowScreenshot(Some((7, 0))));
+        let _ = app.handle(Message::StepScreenshot(false));
+        assert_eq!(app.screenshot, Some((7, 0)));
+        let _ = app.handle(Message::StepScreenshot(true));
+        let _ = app.handle(Message::StepScreenshot(true));
+        assert_eq!(app.screenshot, Some((7, 1)));
+        let _ = app.handle(Message::Navigate(Page::Library));
+        assert_eq!(app.screenshot, None);
+    }
+
+    #[test]
+    fn a_game_page_wants_its_thumbnails_and_the_open_screenshot() {
+        let mut app = App::new();
+        let _ = app.on_client(store_page_with(3));
+        let thumbnails = app.store_art(7);
+        let expected: Vec<_> = (0..3)
+            .map(|i| (7, ArtKind::screenshot(i, false, &format!("ss_{i}.600x338.jpg"))))
+            .collect();
+        assert_eq!(thumbnails, expected);
+        app.screenshot = Some((7, 2));
+        let full = ArtKind::screenshot(2, true, "ss_2.1920x1080.jpg");
+        assert_eq!(app.store_art(7).last(), Some(&(7, full)));
+        assert_eq!(app.shot_source(7, full).as_deref(), Some("ss_2.1920x1080.jpg"));
+        assert_eq!(
+            app.shot_source(7, ArtKind::screenshot(3, false, "ss_3.600x338.jpg")),
+            None
+        );
+        assert!(app.store_art(8).is_empty());
+    }
+
+    #[test]
+    fn a_replaced_screenshot_is_a_new_picture() {
+        let mut app = App::new();
+        let _ = app.on_client(store_page_with(1));
+        let before = app.store_art(7);
+        let replaced = steam_core::store::Screenshot {
+            thumbnail: "ss_new.600x338.jpg".into(),
+            full: "ss_new.1920x1080.jpg".into(),
+        };
+        let _ = app.on_client(Update::StorePage {
+            appid: 7,
+            result: Ok(Arc::new(steam_core::store::StorePage {
+                news: None,
+                screenshots: Some(vec![replaced]),
+            })),
+        });
+        let after = app.store_art(7);
+        assert_ne!(before, after);
+        // The old picture's key no longer names a source on the page.
+        assert_eq!(app.shot_source(7, before[0].1), None);
+        assert_eq!(app.shot_source(7, after[0].1).as_deref(), Some("ss_new.600x338.jpg"));
+    }
 
     #[test]
     fn older_achievement_reply_cannot_replace_a_refresh() {

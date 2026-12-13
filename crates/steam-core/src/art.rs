@@ -1,4 +1,5 @@
-//! Game artwork: covers, hero banners, logos and icons from Steam's image CDN.
+//! Game artwork: covers, hero banners, logos, icons and store screenshots
+//! from Steam's image CDN.
 //!
 //! App info names each picture's path (`common/library_assets_full`); newer
 //! apps put a content hash in it, so the old fixed names don't work for them.
@@ -33,6 +34,10 @@ const TELL_INTERVAL: Duration = Duration::from_millis(150);
 const COVER_SIZE: (u32, u32) = (300, 450);
 const HERO_WIDTH: u32 = 1600;
 const LOGO_WIDTH: u32 = 640;
+/// Screenshot thumbnails show about 200 pixels wide, and open at up to the
+/// page's width.
+const THUMBNAIL_WIDTH: u32 = 400;
+const SCREENSHOT_WIDTH: u32 = 1600;
 
 /// Which picture of an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,15 +50,39 @@ pub enum ArtKind {
     Logo,
     /// The small square icon of list rows.
     Icon,
+    /// One of the store page's screenshots, by its place there
+    /// ([`StorePage::screenshots`](crate::store::StorePage::screenshots)):
+    /// the thumbnail, or the `full` picture. Made with
+    /// [`ArtKind::screenshot`].
+    Screenshot {
+        index: u8,
+        full: bool,
+        /// A hash of the picture's source, so a screenshot the developer
+        /// replaced or moved is a new picture, not the one fetched before.
+        source: u64,
+    },
 }
 
 impl ArtKind {
-    fn name(self) -> &'static str {
+    /// The kind of a screenshot at `index` on the store page, whose picture
+    /// is at `source` ([`Screenshot`](crate::store::Screenshot)).
+    pub fn screenshot(index: u8, full: bool, source: &str) -> ArtKind {
+        ArtKind::Screenshot {
+            index,
+            full,
+            source: hash(source),
+        }
+    }
+
+    /// The start of its file names, up to the first `-`.
+    fn name(self) -> String {
         match self {
-            ArtKind::Cover => "cover",
-            ArtKind::Hero => "hero",
-            ArtKind::Logo => "logo",
-            ArtKind::Icon => "icon",
+            ArtKind::Cover => "cover".into(),
+            ArtKind::Hero => "hero".into(),
+            ArtKind::Logo => "logo".into(),
+            ArtKind::Icon => "icon".into(),
+            ArtKind::Screenshot { index, full: false, .. } => format!("shot{index}"),
+            ArtKind::Screenshot { index, full: true, .. } => format!("shotfull{index}"),
         }
     }
 
@@ -81,12 +110,14 @@ pub struct AppArt {
 
 impl AppArt {
     /// The source of one picture: the part of its URL that names it.
+    /// `None` for screenshots, which come from the store page instead.
     pub fn source(&self, kind: ArtKind) -> Option<&str> {
         match kind {
             ArtKind::Cover => self.cover.as_deref(),
             ArtKind::Hero => self.hero.as_deref(),
             ArtKind::Logo => self.logo.as_deref(),
             ArtKind::Icon => self.icon.as_deref(),
+            ArtKind::Screenshot { .. } => None,
         }
     }
 }
@@ -210,6 +241,8 @@ fn logo_position(node: &Vdf) -> LogoPosition {
     }
 }
 
+/// The CDN address of a picture, from its [`AppArt::source`] or, for a
+/// screenshot, its [`Screenshot`](crate::store::Screenshot) source.
 pub fn url(appid: u32, kind: ArtKind, source: &str) -> String {
     match kind {
         ArtKind::Icon => format!("{COMMUNITY_ICONS}/{appid}/{source}.jpg"),
@@ -217,12 +250,16 @@ pub fn url(appid: u32, kind: ArtKind, source: &str) -> String {
     }
 }
 
-/// A short, stable name for a CDN path (FNV-1a).
+/// A short, stable name for a CDN path.
 fn key(source: &str) -> String {
-    let hash = source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+    format!("{:016x}", hash(source))
+}
+
+/// FNV-1a: stable across runs and builds, unlike `std`'s hasher.
+fn hash(source: &str) -> u64 {
+    source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("{hash:016x}")
+    })
 }
 
 /// Pictures on disk, by app and kind.
@@ -430,6 +467,8 @@ fn shrink(kind: ArtKind, bytes: &[u8]) -> Result<Vec<u8>, image::ImageError> {
         ArtKind::Cover => COVER_SIZE,
         ArtKind::Hero => (HERO_WIDTH, u32::MAX),
         ArtKind::Logo => (LOGO_WIDTH, u32::MAX),
+        ArtKind::Screenshot { full: false, .. } => (THUMBNAIL_WIDTH, u32::MAX),
+        ArtKind::Screenshot { full: true, .. } => (SCREENSHOT_WIDTH, u32::MAX),
         ArtKind::Icon => unreachable!(),
     };
     let picture = if picture.width() > width || picture.height() > height {
@@ -567,12 +606,23 @@ mod tests {
         let logo = shrink(ArtKind::Logo, &jpeg(1280, 720)).unwrap();
         assert_eq!(image::guess_format(&logo).unwrap(), image::ImageFormat::Png);
         assert_eq!(size(&logo), (640, 360));
+        let thumbnail = ArtKind::screenshot(0, false, "a.jpg");
+        assert_eq!(size(&shrink(thumbnail, &jpeg(600, 338)).unwrap()), (400, 225));
+        let full = ArtKind::screenshot(0, true, "a.jpg");
+        assert_eq!(size(&shrink(full, &jpeg(1920, 1080)).unwrap()), (1600, 900));
     }
 
     #[test]
     fn older_versions_are_removed() {
         let dir = tempfile::tempdir().unwrap();
-        for name in ["cover-old.jpg", "cover-new.jpg", "hero-1.jpg", "cover-gone.none"] {
+        for name in [
+            "cover-old.jpg",
+            "cover-new.jpg",
+            "hero-1.jpg",
+            "cover-gone.none",
+            "shot1-a.jpg",
+            "shotfull1-b.jpg",
+        ] {
             std::fs::write(dir.path().join(name), b"x").unwrap();
         }
         remove_older(&dir.path().join("cover-new.jpg"));
@@ -581,6 +631,6 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["cover-new.jpg", "hero-1.jpg"]);
+        assert_eq!(left, ["cover-new.jpg", "hero-1.jpg", "shot1-a.jpg", "shotfull1-b.jpg"]);
     }
 }
