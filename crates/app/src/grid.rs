@@ -41,6 +41,8 @@ const MIN_SHELF: usize = 4;
 const SHELF_GAP: f32 = 20.0;
 /// The line under the shelf.
 const DIVIDER: f32 = 1.0;
+/// Between two shelves on one line: a gap, a line and a gap.
+const BESIDE: f32 = GAP + DIVIDER + GAP;
 /// The fade under the pinned "All games" heading.
 const PINNED_FADE: f32 = 12.0;
 /// Extra rows built above and below the viewport.
@@ -92,6 +94,18 @@ fn shelf_fits(viewport_width: f32) -> usize {
     (((available + GAP) / (SHELF_WIDTH + GAP)).floor() as usize).max(1)
 }
 
+/// How wide a shelf of `n` covers is.
+fn shelf_width(n: usize) -> f32 {
+    n as f32 * SHELF_WIDTH + n.saturating_sub(1) as f32 * GAP
+}
+
+/// Whether a shelf of `n` covers fits beside a line of shelves `used` wide,
+/// in a scrollable `viewport_width` wide. Only a whole shelf moves up: one
+/// cut short to fit would hide games that its own line would show.
+fn fits_beside(viewport_width: f32, used: Option<f32>, n: usize) -> bool {
+    used.is_some_and(|used| n > 0 && used + BESIDE + shelf_width(n) <= viewport_width - SCROLLBAR)
+}
+
 /// How wide the big "Recently played" card is, and how many of `others`
 /// played before it fit after it as covers, in a scrollable `viewport_width`
 /// wide.
@@ -113,6 +127,13 @@ pub struct Recent {
     pub covers: Vec<usize>,
 }
 
+impl Recent {
+    /// How wide the row is, big card and covers.
+    fn width(&self) -> f32 {
+        self.hero_width + self.covers.len() as f32 * (GAP + SHELF_WIDTH)
+    }
+}
+
 /// What is on screen in the grid, apart from the rows themselves.
 pub struct Layout {
     pub metrics: Metrics,
@@ -127,16 +148,21 @@ pub struct Layout {
     pub shelf: Vec<usize>,
     /// How many shown games are installed, on the shelf or not.
     pub installed: usize,
+    /// The favourites shelf shares the "Recently played" line, since it
+    /// fits whole in the room left there.
+    pub favourites_beside: bool,
+    /// The installed shelf shares the line above it, for the same reason.
+    pub shelf_beside: bool,
 }
 
 impl Layout {
     /// Where the first row of the main grid starts, in the scrollable.
     fn grid_top(&self) -> f32 {
         let section = HEADING + SHELF_HEIGHT + CAPTION + SHELF_GAP + DIVIDER;
-        let sections = usize::from(self.recent.is_some())
-            + usize::from(!self.favourites.is_empty())
-            + usize::from(!self.shelf.is_empty());
-        sections as f32 * section + HEADING
+        let lines = usize::from(self.recent.is_some())
+            + usize::from(!self.favourites.is_empty() && !self.favourites_beside)
+            + usize::from(!self.shelf.is_empty() && !self.shelf_beside);
+        lines as f32 * section + HEADING
     }
 }
 
@@ -156,6 +182,8 @@ impl App {
                 favourite_count: 0,
                 shelf: Vec::new(),
                 installed: 0,
+                favourites_beside: false,
+                shelf_beside: false,
             };
         };
 
@@ -181,7 +209,19 @@ impl App {
             .filter(|&i| self.favourites.contains(&apps[i].appid))
             .collect();
         let favourite_count = favourite.len();
-        let favourites: Vec<usize> = favourite.into_iter().take(shelf_fits(self.viewport_width)).collect();
+        // How wide the line the next shelf could join already is.
+        let mut used = recent.as_ref().map(Recent::width);
+        let favourites_beside = fits_beside(self.viewport_width, used, favourite_count);
+        let favourites: Vec<usize> = if favourites_beside {
+            favourite
+        } else {
+            favourite.into_iter().take(shelf_fits(self.viewport_width)).collect()
+        };
+        if favourites_beside {
+            used = used.map(|used| used + BESIDE + shelf_width(favourite_count));
+        } else if !favourites.is_empty() {
+            used = Some(shelf_width(favourites.len()));
+        }
 
         // A game in the recent row or on the favourites shelf isn't shown
         // again on the installed shelf.
@@ -195,7 +235,10 @@ impl App {
             .collect();
         let count = installed.len();
         let rest: Vec<usize> = installed.into_iter().filter(|i| !in_recent(i)).collect();
-        let shelf = if rest.len() >= MIN_SHELF {
+        let shelf_beside = rest.len() >= MIN_SHELF && fits_beside(self.viewport_width, used, rest.len());
+        let shelf = if shelf_beside {
+            rest
+        } else if rest.len() >= MIN_SHELF {
             rest.into_iter().take(shelf_fits(self.viewport_width)).collect()
         } else {
             Vec::new()
@@ -207,6 +250,8 @@ impl App {
             favourite_count,
             shelf,
             installed: count,
+            favourites_beside,
+            shelf_beside,
         }
     }
 
@@ -239,7 +284,25 @@ impl App {
             )
         };
 
-        let mut content = column![].width(Fill).padding(iced::Padding::default().right(SCROLLBAR));
+        // The shelves, a line each, or side by side where one fits whole
+        // beside the one before it.
+        let mut lines: Vec<Vec<(Element<'a, Message>, Option<f32>)>> = Vec::new();
+        let mut place = |section, width, beside: bool| match lines.last_mut() {
+            Some(line) if beside => line.push((section, Some(width))),
+            _ => lines.push(vec![(section, Some(width))]),
+        };
+        let see_all = |label: &str, count: usize, shown: usize, show: Show| {
+            let mut title = row![caps(label), space().width(Fill)].align_y(Center);
+            if count > shown {
+                title = title.push(
+                    button(text(format!("See all {count}")).size(theme::META))
+                        .padding([4, 10])
+                        .style(theme::ghost)
+                        .on_press(Message::SetShow(show)),
+                );
+            }
+            title
+        };
         if let Some(recent) = &layout.recent {
             let hero = &apps[recent.hero];
             let hero_id = hero.appid;
@@ -257,57 +320,50 @@ impl App {
                 .covers
                 .iter()
                 .map(|&i| card(i, Spot::Recent, SHELF_WIDTH, SHELF_HEIGHT));
-            content = content
-                .push(heading("Recently played"))
-                .push(container(row![big].extend(covers).spacing(GAP)).height(SHELF_HEIGHT + CAPTION + SHELF_GAP))
-                .push(rule::horizontal(DIVIDER));
+            let title = row![caps("Recently played")];
+            place(shelf(title, row![big].extend(covers)), recent.width(), false);
         }
         if !layout.favourites.is_empty() {
-            let mut title = row![caps("Favourites"), space().width(Fill)].align_y(Center);
-            if layout.favourite_count > layout.favourites.len() {
-                title = title.push(
-                    button(text(format!("See all {}", layout.favourite_count)).size(theme::META))
-                        .padding([4, 10])
-                        .style(theme::ghost)
-                        .on_press(Message::SetShow(Show::Favourites)),
-                );
-            }
-            content = content
-                .push(container(title).height(HEADING).align_y(Center))
-                .push(
-                    container(
-                        row(layout
-                            .favourites
-                            .iter()
-                            .map(|&i| card(i, Spot::Favourites, SHELF_WIDTH, SHELF_HEIGHT)))
-                        .spacing(GAP),
-                    )
-                    .height(SHELF_HEIGHT + CAPTION + SHELF_GAP),
-                )
-                .push(rule::horizontal(DIVIDER));
+            let title = see_all(
+                "Favourites",
+                layout.favourite_count,
+                layout.favourites.len(),
+                Show::Favourites,
+            );
+            let covers = layout
+                .favourites
+                .iter()
+                .map(|&i| card(i, Spot::Favourites, SHELF_WIDTH, SHELF_HEIGHT));
+            let width = shelf_width(layout.favourites.len());
+            place(shelf(title, row(covers)), width, layout.favourites_beside);
         }
         if !layout.shelf.is_empty() {
-            let mut title = row![caps("Installed"), space().width(Fill)].align_y(Center);
-            if layout.installed > layout.shelf.len() {
-                title = title.push(
-                    button(text(format!("See all {}", layout.installed)).size(theme::META))
-                        .padding([4, 10])
-                        .style(theme::ghost)
-                        .on_press(Message::SetShow(Show::Installed)),
-                );
+            let title = see_all("Installed", layout.installed, layout.shelf.len(), Show::Installed);
+            let covers = layout
+                .shelf
+                .iter()
+                .map(|&i| card(i, Spot::Shelf, SHELF_WIDTH, SHELF_HEIGHT));
+            let width = shelf_width(layout.shelf.len());
+            place(shelf(title, row(covers)), width, layout.shelf_beside);
+        }
+
+        let mut content = column![].width(Fill).padding(iced::Padding::default().right(SCROLLBAR));
+        for mut line in lines {
+            // A shelf alone on its line spans it, so "See all" sits at the
+            // page's edge; side by side, each is as wide as its covers.
+            if let [only] = line.as_mut_slice() {
+                only.1 = None;
+            }
+            let mut sections = row![].spacing(GAP).height(Fill);
+            for (n, (section, width)) in line.into_iter().enumerate() {
+                if n > 0 {
+                    sections = sections.push(rule::vertical(DIVIDER));
+                }
+                sections = sections.push(container(section).width(width.map_or(Fill, iced::Length::Fixed)));
             }
             content = content
-                .push(container(title).height(HEADING).align_y(Center))
-                .push(
-                    container(
-                        row(layout
-                            .shelf
-                            .iter()
-                            .map(|&i| card(i, Spot::Shelf, SHELF_WIDTH, SHELF_HEIGHT)))
-                        .spacing(GAP),
-                    )
-                    .height(SHELF_HEIGHT + CAPTION + SHELF_GAP),
-                )
+                .push(container(sections).height(HEADING + SHELF_HEIGHT + CAPTION))
+                .push(space().height(SHELF_GAP))
                 .push(rule::horizontal(DIVIDER));
         }
         let all_games = format!("All games · {}", self.visible.len());
@@ -346,6 +402,15 @@ impl App {
 
 fn heading<'a>(label: &str) -> Element<'a, Message> {
     container(caps(label)).height(HEADING).align_y(Center).into()
+}
+
+/// A shelf: its title line over its covers.
+fn shelf<'a>(title: iced::widget::Row<'a, Message>, covers: iced::widget::Row<'a, Message>) -> Element<'a, Message> {
+    column![
+        container(title.width(Fill)).height(HEADING).align_y(Center),
+        covers.spacing(GAP).height(SHELF_HEIGHT + CAPTION),
+    ]
+    .into()
 }
 
 /// One game: its cover, with its state on top and the main action on hover,
@@ -730,6 +795,26 @@ mod tests {
         assert_eq!(recent_fits(2560.0, 6).1, MAX_RECENT_COVERS);
         // Never more covers than games played.
         assert_eq!(recent_fits(2560.0, 2), (HERO_WIDTH, 2));
+    }
+
+    #[test]
+    fn short_shelves_join_the_line_above() {
+        // A 1920 px window with friends docked: the big card and three
+        // covers leave room for one favourite beside them.
+        let (hero, covers) = recent_fits(1344.0, 3);
+        let used = hero + covers as f32 * (GAP + SHELF_WIDTH);
+        assert!(fits_beside(1344.0, Some(used), 1));
+        assert!(!fits_beside(1344.0, Some(used), 2));
+        // Nothing to join, or nothing to move.
+        assert!(!fits_beside(1344.0, None, 1));
+        assert!(!fits_beside(1344.0, Some(used), 0));
+        // A line that is already full.
+        let (hero, covers) = recent_fits(1344.0, 6);
+        assert!(!fits_beside(
+            1344.0,
+            Some(hero + covers as f32 * (GAP + SHELF_WIDTH)),
+            1
+        ));
     }
 
     #[test]

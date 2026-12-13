@@ -29,6 +29,29 @@ const TILE: f32 = 32.0;
 pub(crate) const SCROLLBAR: f32 = 12.0;
 /// How tall the fade at the foot of the library is.
 const FOOT_FADE: f32 = 40.0;
+/// Side padding of a kind chip that is on; one that is off adds half the
+/// check's room to each side instead.
+const CHIP_SIDE: f32 = 12.0;
+/// A kind chip's check, and the space between it and the label.
+const CHECK: f32 = 12.0;
+const CHECK_GAP: f32 = 6.0;
+/// How much less padding a chip has before its check than after its
+/// label: the glyph has room of its own on that side.
+const CHECK_TUCK: f32 = 4.0;
+/// Space between the parts of a list row, and at its ends.
+const ROW_GAP: f32 = 14.0;
+const ROW_PAD: f32 = 10.0;
+/// The "Played 3 days ago" column of a list row.
+const PLAYED_WIDTH: f32 = 150.0;
+/// Room kept for a row's state and buttons when the row has columns: an
+/// installed game's tags, Update, Play and its two icons.
+const CONTROLS_WIDTH: f32 = 420.0;
+/// The narrowest name column worth adding the "Played" column for; on a
+/// narrower page the name takes the room instead.
+const MIN_NAME_WIDTH: f32 = 280.0;
+/// The widest the name column gets, so "Played" stays next to the name it
+/// belongs to on a wide page; the room left goes before the buttons.
+const MAX_NAME_WIDTH: f32 = 460.0;
 
 pub fn list_id() -> Id {
     Id::new("library")
@@ -209,29 +232,53 @@ impl App {
         .spacing(8)
         .align_y(Center);
 
-        let mut chips = row![].spacing(8).align_y(Center).width(Fill);
+        // Which apps by state: one choice, so one joined control.
+        let mut shows = row![].spacing(2).align_y(Center);
         let favourites = self.owns_favourite.then_some((Show::Favourites, "Favourites"));
         for (show, label) in Show::ALWAYS.into_iter().chain(favourites) {
-            chips = chips.push(
+            shows = shows.push(
                 button(text(label).size(theme::META).font(theme::MEDIUM))
-                    .padding([5, 14])
-                    .style(theme::chip(self.show == show))
+                    .padding([4, 12])
+                    .style(theme::segment(self.show == show))
                     .on_press(Message::SetShow(show)),
             );
         }
-        // Which kinds of app are listed: each toggles on its own, unlike the
-        // chips above, which are one choice.
-        chips = chips.push(space().width(16));
+        let shows = container(shows).padding(3).style(theme::segmented);
+        // Which kinds of app are listed: each toggles on its own, so each is
+        // its own chip, with a check while on.
+        let mut kinds = row![].spacing(8).align_y(Center);
         for kind in Kind::ALL {
-            chips = chips.push(
-                button(text(kind.label()).size(theme::META).font(theme::MEDIUM))
-                    .padding([5, 14])
-                    .style(theme::chip(self.kinds.contains(&kind)))
+            let on = self.kinds.contains(&kind);
+            let label = text(kind.label()).size(theme::META).font(theme::MEDIUM);
+            // The check takes the room the wider side padding leaves when
+            // off, so toggling a chip doesn't shift the chips after it.
+            let (content, padding): (Element<'_, Message>, _) = if on {
+                (
+                    row![icon(icons::CHECK, CHECK), label]
+                        .spacing(CHECK_GAP)
+                        .align_y(Center)
+                        .into(),
+                    iced::Padding::from([7.0, CHIP_SIDE]).left(CHIP_SIDE - CHECK_TUCK),
+                )
+            } else {
+                let side = CHIP_SIDE + (CHECK + CHECK_GAP - CHECK_TUCK) / 2.0;
+                (label.into(), iced::Padding::from([7.0, side]))
+            };
+            kinds = kinds.push(
+                button(content)
+                    .padding(padding)
+                    .style(theme::chip(on))
                     .on_press(Message::ToggleKind(kind)),
             );
         }
-        // On a narrow page the chips go on to a second line instead of off the edge.
-        let chips = chips.wrap().vertical_spacing(8);
+        // On a narrow page the kinds go on to a second line as a group,
+        // instead of one chip breaking away from the rest.
+        let chips = row![shows, kinds]
+            .spacing(24)
+            .align_y(Center)
+            .width(Fill)
+            .wrap()
+            .vertical_spacing(10);
 
         let body: Element<'_, Message> = if self.visible.is_empty() {
             let mut empty = column![icon(icons::GAMEPAD, 40).style(theme::faint)]
@@ -368,6 +415,7 @@ impl App {
             info: &self.launch_info,
             confirming: self.confirm_uninstall == Some(appid),
             hovered: self.hovered == Some((appid, spot)),
+            last_played: self.last_played.get(&appid).copied(),
             spot,
             art: &self.art,
         }
@@ -438,11 +486,12 @@ impl App {
         let total = self.visible.len();
         let std::ops::Range { start: first, end } = self.rows_in_view();
 
+        let name_width = name_column(self.viewport_width);
         let rows = self.visible[first..end].iter().map(|&i| {
             let id = apps[i].appid;
             context_menu(
                 u64::from(id),
-                app_row(&apps[i], &self.row_state(id, Spot::List)),
+                app_row(&apps[i], &self.row_state(id, Spot::List), name_width),
                 move || self.game_menu(id, false),
             )
         });
@@ -501,11 +550,26 @@ pub(crate) struct RowState<'a> {
     /// The row asks "Uninstall?".
     pub(crate) confirming: bool,
     pub(crate) hovered: bool,
+    /// When it was last started from rusty-vapor, in Unix seconds.
+    pub(crate) last_played: Option<u64>,
     pub(crate) spot: Spot,
     pub(crate) art: &'a Pictures,
 }
 
-fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
+/// How wide a list row's name is when the row has room for the "Played"
+/// column, in a scrollable `viewport_width` wide; `None` when it hasn't.
+/// The name has a fixed width so the column lines up from row to row,
+/// whatever the buttons after it.
+fn name_column(viewport_width: f32) -> Option<f32> {
+    // The row's own padding, the icon and the gaps between the four parts.
+    let inside = viewport_width - SCROLLBAR - 2.0 * ROW_PAD - TILE - 3.0 * ROW_GAP;
+    let name = (inside - PLAYED_WIDTH - CONTROLS_WIDTH).floor();
+    (name >= MIN_NAME_WIDTH).then_some(name.min(MAX_NAME_WIDTH))
+}
+
+/// One app in the list. With a `name_width`, the name is that wide and a
+/// column after it says when the app was last played.
+fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>, name_width: Option<f32>) -> Element<'a, Message> {
     let kind = match app.kind {
         AppKind::Game => None,
         AppKind::Application => Some("App"),
@@ -537,19 +601,27 @@ fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> 
         name = name.push(tag("Running", theme::IN_GAME));
     }
 
-    let line = container(
-        row![
-            app_icon(app, state.art),
-            container(name).width(Fill).clip(true),
-            install_controls(app, state),
-        ]
-        .spacing(14)
-        .align_y(Center),
-    )
-    .height(ROW_HEIGHT)
-    .padding([0, 10])
-    .align_y(Center)
-    .style(theme::row_hover(state.hovered || state.confirming));
+    let mut parts = row![app_icon(app, state.art)].spacing(ROW_GAP).align_y(Center);
+    parts = match name_width {
+        Some(width) => {
+            let played = state.last_played.map(|when| {
+                let ago = crate::ui::ago(steam_core::played::now(), when).to_lowercase();
+                note(format!("Played {ago}")).wrapping(text::Wrapping::None)
+            });
+            parts
+                .push(container(name).width(width).clip(true))
+                .push(container(played).width(PLAYED_WIDTH).clip(true))
+                .push(container(install_controls(app, state)).width(Fill).align_right(Fill))
+        }
+        None => parts
+            .push(container(name).width(Fill).clip(true))
+            .push(install_controls(app, state)),
+    };
+    let line = container(parts)
+        .height(ROW_HEIGHT)
+        .padding([0.0, ROW_PAD])
+        .align_y(Center)
+        .style(theme::row_hover(state.hovered || state.confirming));
 
     let id = app.appid;
     mouse_area(line)
@@ -797,7 +869,19 @@ pub fn human_size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{human_size, percent};
+    use super::{MAX_NAME_WIDTH, MIN_NAME_WIDTH, human_size, name_column, percent};
+
+    #[test]
+    fn the_played_column_needs_a_wide_page() {
+        // A 1280 px window with friends docked: no column.
+        assert_eq!(name_column(715.0), None);
+        // Just wide enough: the narrowest name column.
+        let name = name_column(1000.0).unwrap();
+        assert!((MIN_NAME_WIDTH..MAX_NAME_WIDTH).contains(&name), "{name}");
+        // A 1920 px window with friends docked, or wider: the widest.
+        assert_eq!(name_column(1344.0), Some(MAX_NAME_WIDTH));
+        assert_eq!(name_column(2400.0), Some(MAX_NAME_WIDTH));
+    }
 
     #[test]
     fn sizes_pick_a_unit() {
