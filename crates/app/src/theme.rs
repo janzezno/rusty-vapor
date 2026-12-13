@@ -509,6 +509,35 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     }
 }
 
+/// The track of a one-of-several control, such as the library's
+/// All / Installed / Not installed: the segments sit inside it.
+pub fn segmented(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(SURFACE_LOW.into()),
+        border: border::rounded(999).color(BORDER).width(1),
+        ..container::Style::default()
+    }
+}
+
+/// A segment of a [`segmented`] control: filled while it is the choice,
+/// bare otherwise, so the track reads as one control.
+pub fn segment(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, text_color) = match (selected, hovered) {
+            (true, _) => (Some(TEXT.into()), BG),
+            (false, true) => (Some(RAISED.into()), TEXT),
+            (false, false) => (None, MUTED),
+        };
+        button::Style {
+            background,
+            text_color,
+            border: border::rounded(999),
+            ..button::Style::default()
+        }
+    }
+}
+
 fn filled(background: Background, text_color: Color, status: button::Status) -> button::Style {
     let mut style = button::Style {
         background: Some(background),

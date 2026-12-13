@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a narrow page, a game's Play button and its heart and gear share one
   line, and the facts (platform, size, last played) sit on a line under
   them instead of wrapping into a column.
+- The library's filters are two groups that look like what they do:
+  All / Installed / Not installed / Favourites is one joined control, since
+  only one applies, and the kinds (Games, DLC and so on) are separate chips
+  with a check while shown. On a narrow page the kinds move to a second line
+  together.
+- On a wide window, a short shelf of covers sits beside the one above it,
+  such as Favourites beside Recently played, instead of taking a line of its
+  own.
+- On a wide window, the list view says when each game was last played, in a
+  column after its name.
 
 ## [0.2.0] - 2026-12-13
 
