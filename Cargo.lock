@@ -109,7 +109,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "iced",
  "image",
@@ -1323,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "game-ipc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "prost",
 ]
@@ -4291,7 +4291,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "steam-auth"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "keyring",
@@ -4312,7 +4312,7 @@ dependencies = [
 
 [[package]]
 name = "steam-content"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "base64",
@@ -4336,7 +4336,7 @@ dependencies = [
 
 [[package]]
 name = "steam-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "game-ipc",
  "getrandom 0.4.4",
@@ -4360,7 +4360,7 @@ dependencies = [
 
 [[package]]
 name = "steam-net"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "flate2",
@@ -4379,7 +4379,7 @@ dependencies = [
 
 [[package]]
 name = "steam-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "prost",
  "prost-build",
@@ -4388,7 +4388,7 @@ dependencies = [
 
 [[package]]
 name = "steamclient"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "game-ipc",
  "tempfile",

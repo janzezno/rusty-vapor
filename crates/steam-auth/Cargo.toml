@@ -17,8 +17,8 @@ prost = "0.14.6"
 rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-steam-net = { version = "0.2.0", path = "../steam-net" }
-steam-proto = { version = "0.2.0", path = "../steam-proto" }
+steam-net = { version = "0.2.1", path = "../steam-net" }
+steam-proto = { version = "0.2.1", path = "../steam-proto" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["time"] }
 tracing = "0.1.44"

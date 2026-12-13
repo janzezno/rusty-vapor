@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 # The shim is built for x86-64 Linux only; elsewhere the crate is empty.
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
-game-ipc = { version = "0.2.0", path = "../game-ipc" }
+game-ipc = { version = "0.2.1", path = "../game-ipc" }
 
 [dev-dependencies]
 tempfile = "3"
