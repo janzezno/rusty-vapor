@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Wording on the game page and Downloads is clearer: the platform reads
+  "Linux" instead of "linux", a "—" for last played or playtime says why on
+  hover, a game with no launch options set reads "Starts with its default
+  settings", and the empty Downloads page and empty chat no longer repeat
+  the status line or leave you with nothing to do.
 - On a window narrower than 1200 pixels, the friends panel shrinks to a
   column of faces, so the page keeps its room. A face opens that chat, and
   the button above them opens the full list; both open over the page.

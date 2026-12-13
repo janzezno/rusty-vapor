@@ -128,8 +128,7 @@ impl App {
                 container(
                     column![
                         icon(icons::DOWNLOAD, 28).style(theme::faint),
-                        text("Nothing to download").size(theme::BODY_SIZE).font(theme::MEDIUM),
-                        note("Install a game from the library and it shows up here."),
+                        note("Games you install show up here while they download."),
                     ]
                     .spacing(8)
                     .align_x(Center),

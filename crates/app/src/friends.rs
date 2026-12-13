@@ -482,7 +482,7 @@ fn chat_view<'a>(chat: &'a ChatView, input: &'a str) -> Element<'a, Message> {
         History::NotAsked | History::Loaded => {}
     }
     if chat.messages.is_empty() && chat.history == History::Loaded {
-        log = log.push(note("No messages yet."));
+        log = log.push(note("No messages yet. Say hello below."));
     }
     log = log.extend(chat.messages.iter().map(bubble));
     let log = scrollable(log.padding(iced::Padding::default().right(10)))
