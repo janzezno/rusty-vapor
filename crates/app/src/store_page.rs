@@ -5,6 +5,7 @@ use iced::{Center, ContentFit, Element, Fill};
 use steam_core::art::ArtKind;
 use steam_core::store::{Screenshot, StorePage};
 
+use crate::context_menu::context_menu;
 use crate::library::note;
 use crate::ui::{ago, caps, hint, icon, icon_button};
 use crate::{App, Message, icons, theme};
@@ -86,7 +87,7 @@ impl App {
             }
             Some(Ok(Some(news))) => {
                 let now = steam_core::played::now();
-                for item in news {
+                for (n, item) in news.iter().enumerate() {
                     let mut lines = column![
                         row![
                             text(&item.title).size(theme::BODY_SIZE).font(theme::MEDIUM).width(Fill),
@@ -100,14 +101,15 @@ impl App {
                     if !item.excerpt.is_empty() {
                         lines = lines.push(text(&item.excerpt).size(theme::META).style(theme::muted));
                     }
-                    items = items.push(hint(
+                    let line = hint(
                         button(lines)
                             .width(Fill)
                             .padding([10, 10])
                             .style(theme::card_row)
                             .on_press(Message::OpenLink(item.url.clone())),
                         "Read it on the Steam store",
-                    ));
+                    );
+                    items = items.push(context_menu(n as u64, line, || crate::menus::news(&item.url)));
                 }
             }
         }
@@ -141,11 +143,13 @@ impl App {
                             .into(),
                         None => space().width(THUMB_WIDTH).height(THUMB_HEIGHT).into(),
                     };
-                    button(container(picture).style(theme::tile(theme::RAISED_HOVER)))
+                    let thumb = button(container(picture).style(theme::tile(theme::RAISED_HOVER)))
                         .padding(2)
                         .style(theme::thumbnail)
-                        .on_press(Message::ShowScreenshot(Some((appid, index))))
-                        .into()
+                        .on_press(Message::ShowScreenshot(Some((appid, index))));
+                    context_menu(shot_key(appid, index), thumb, move || {
+                        self.screenshot_menu(appid, index, false)
+                    })
                 });
                 items = items.push(row(thumbs).spacing(8).wrap().vertical_spacing(8));
             }
@@ -197,12 +201,20 @@ impl App {
         .align_y(Center)
         .height(VIEWER_BAR);
 
+        let pictures = context_menu(shot_key(appid, index), pictures, move || {
+            self.screenshot_menu(appid, index, true)
+        });
         container(column![bar, pictures].spacing(0))
             .padding([4, 12])
             .width(width + 24.0)
             .style(theme::card)
             .into()
     }
+}
+
+/// A screenshot's [`context_menu`] key: the game and its place.
+fn shot_key(appid: u32, index: usize) -> u64 {
+    (u64::from(appid) << 32) | index as u64
 }
 
 fn header<'a>(code: char, title: &'a str) -> Element<'a, Message> {

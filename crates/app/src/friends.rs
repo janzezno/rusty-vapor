@@ -1,12 +1,16 @@
 //! The friends panel beside the library, and the chat that opens in it.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::{Id, button, column, container, row, scrollable, space, text, text_input, tooltip};
 use iced::{Center, Element, Fill};
+use steam_core::OwnedApp;
 use steam_core::chat::{ChatMessage, History, Sending};
 use steam_core::friends::{ChatView, FriendRow, FriendsView, Presence, Status};
 
+use crate::context_menu::context_menu;
+use crate::menus::{self, Request};
 use crate::ui::{avatar, caps, count_badge, icon, icon_button, one_line, presence_color};
 use crate::{Message, icons, theme};
 
@@ -37,6 +41,7 @@ pub fn panel<'a>(
     add_input: &'a str,
     chat_input: &'a str,
     requests_open: bool,
+    library: &'a [OwnedApp],
 ) -> Element<'a, Message> {
     if let Some(chat) = view.chat.as_ref().filter(|_| chat_shown(view)) {
         return frame(chat_view(chat, chat_input), CHAT_WIDTH);
@@ -88,6 +93,7 @@ pub fn panel<'a>(
                 list = list.extend(view.requests.iter().map(|f| {
                     request_row(
                         f,
+                        Request::Received,
                         row![
                             small_button("Accept", theme::primary, Message::AcceptFriend(f.steamid)),
                             small_button("Ignore", theme::quiet, Message::DeclineFriend(f.steamid)),
@@ -102,6 +108,7 @@ pub fn panel<'a>(
             list = list.extend(view.sent.iter().map(|f| {
                 request_row(
                     f,
+                    Request::Sent,
                     small_button("Cancel", theme::quiet, Message::DeclineFriend(f.steamid)),
                 )
             }));
@@ -119,7 +126,11 @@ pub fn panel<'a>(
                 continue;
             }
             list = list.push(group_title(title, members.len()));
-            list = list.extend(members.into_iter().map(|f| friend_row(f, now)));
+            list = list.extend(
+                members
+                    .into_iter()
+                    .map(|f| context_menu(f.steamid, friend_row(f, now), move || menus::friend(f, None, library))),
+            );
         }
         let list = scrollable(list.padding(iced::Padding::default().right(10)))
             .height(Fill)
@@ -152,7 +163,7 @@ fn quiet_note<'a>(words: &'a str) -> Element<'a, Message> {
     text(words).size(13).style(theme::muted).into()
 }
 
-fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
+pub(crate) fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
     let mut style = scrollable::default(theme, status);
     for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
         rail.background = None;
@@ -227,8 +238,12 @@ fn requests_summary(requests: &[FriendRow], open: bool) -> Element<'_, Message> 
 }
 
 /// A friend request: who, with its buttons under the name.
-fn request_row<'a>(friend: &'a FriendRow, actions: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(
+fn request_row<'a>(
+    friend: &'a FriendRow,
+    request: Request,
+    actions: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let row = container(
         row![
             avatar(friend.avatar.as_deref(), &friend.name, AVATAR, None, false),
             column![
@@ -241,8 +256,8 @@ fn request_row<'a>(friend: &'a FriendRow, actions: impl Into<Element<'a, Message
         .spacing(10)
         .align_y(Center),
     )
-    .padding([4, 6])
-    .into()
+    .padding([4, 6]);
+    context_menu(friend.steamid, row, move || menus::friend(friend, Some(request), &[]))
 }
 
 /// What a friend is doing, in words, and its colour.
@@ -404,8 +419,20 @@ fn bubble(message: &ChatMessage) -> Element<'_, Message> {
         .padding([7, 12])
         .max_width(BUBBLE_WIDTH)
         .style(theme::bubble(from_me));
+    let bubble = context_menu(message_key(message), bubble, || menus::chat_message(&message.text));
     let side = if from_me { iced::Right } else { iced::Left };
     container(bubble).width(Fill).align_x(side).into()
+}
+
+/// Names a message for its menu, so an open menu closes rather than copy
+/// another message when the log shifts. Not its place in the log: the
+/// oldest message drops off when a new one arrives at the limit. Pending
+/// messages all have ordinal 0, so the text goes in too; two messages that
+/// still match have the same text, and copying either is the same.
+fn message_key(message: &ChatMessage) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (message.time, message.ordinal, message.from_me, &message.text).hash(&mut hasher);
+    hasher.finish()
 }
 
 fn now() -> u64 {

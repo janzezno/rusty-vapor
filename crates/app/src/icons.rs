@@ -37,3 +37,6 @@ pub const CIRCLE: char = '\u{e076}';
 pub const USER: char = '\u{e19f}';
 pub const SHIELD_CHECK: char = '\u{e1ff}';
 pub const CPU: char = '\u{e0a9}';
+pub const COPY: char = '\u{e09e}';
+pub const CHECK: char = '\u{e06c}';
+pub const MESSAGE: char = '\u{e116}';

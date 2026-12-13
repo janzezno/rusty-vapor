@@ -13,6 +13,7 @@ use steam_core::installer::InstallState;
 use steam_core::installs::LibraryFolder;
 use steam_core::{AppKind, OwnedApp};
 
+use crate::context_menu::context_menu;
 use crate::library::{note, small};
 use crate::shell::Page;
 use crate::ui::{ago, avatar, caps, hint, icon, icon_button, icon_label, presence_color, seeded_color};
@@ -90,7 +91,8 @@ impl App {
             Some(handle) => image(handle).height(110).content_fit(ContentFit::ScaleDown).into(),
             None => text(&app.name).size(theme::TITLE).font(theme::BOLD).into(),
         };
-        stack![
+        let id = app.appid;
+        let banner = stack![
             backdrop,
             container(space())
                 .width(Fill)
@@ -112,8 +114,8 @@ impl App {
                 .align_bottom(Fill),
         ]
         .width(Fill)
-        .height(HERO_HEIGHT)
-        .into()
+        .height(HERO_HEIGHT);
+        context_menu(u64::from(id), banner, move || self.game_menu(id, true))
     }
 
     /// The big button, the facts about the game, and the icons on the right.
@@ -261,27 +263,29 @@ impl App {
         if playing.is_empty() {
             items = items.push(note("None of your friends are playing this right now."));
         }
+        let library = self.library.as_deref().map_or(&[][..], Vec::as_slice);
         for friend in playing {
-            items = items.push(
-                button(
-                    row![
-                        avatar(
-                            friend.avatar.as_deref(),
-                            &friend.name,
-                            32.0,
-                            Some(presence_color(friend.presence)),
-                            false
-                        ),
-                        text(&friend.name).size(theme::META).font(theme::MEDIUM),
-                    ]
-                    .spacing(10)
-                    .align_y(Center),
-                )
-                .width(Fill)
-                .padding(6)
-                .style(theme::list_row)
-                .on_press(Message::OpenChat(Some(friend.steamid))),
-            );
+            let row = button(
+                row![
+                    avatar(
+                        friend.avatar.as_deref(),
+                        &friend.name,
+                        32.0,
+                        Some(presence_color(friend.presence)),
+                        false
+                    ),
+                    text(&friend.name).size(theme::META).font(theme::MEDIUM),
+                ]
+                .spacing(10)
+                .align_y(Center),
+            )
+            .width(Fill)
+            .padding(6)
+            .style(theme::list_row)
+            .on_press(Message::OpenChat(Some(friend.steamid)));
+            items = items.push(context_menu(friend.steamid, row, move || {
+                crate::menus::friend(friend, None, library)
+            }));
         }
         container(items).padding(16).width(Fill).style(theme::card).into()
     }

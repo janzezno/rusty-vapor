@@ -14,6 +14,7 @@ use steam_core::games::GameState;
 use steam_core::installer::InstallState;
 use steam_core::{AppKind, OwnedApp};
 
+use crate::context_menu::context_menu;
 use crate::library::{RowState, SCROLLBAR, Show, Spot, demo_of, list_id, note, small};
 use crate::ui::{ago, caps, icon_button, icon_label, seeded_color};
 use crate::{App, Message, icons, theme};
@@ -230,17 +231,27 @@ impl App {
 
         let card = |i: usize, spot: Spot, width: f32, height: f32| {
             let app = &apps[i];
-            card(app, demo_of(apps, app), width, height, &self.row_state(app.appid, spot))
+            let id = app.appid;
+            context_menu(
+                u64::from(id),
+                card(app, demo_of(apps, app), width, height, &self.row_state(id, spot)),
+                move || self.game_menu(id, false),
+            )
         };
 
         let mut content = column![].width(Fill).padding(iced::Padding::default().right(SCROLLBAR));
         if let Some(recent) = &layout.recent {
             let hero = &apps[recent.hero];
-            let big = hero_card(
-                hero,
-                self.last_played.get(&hero.appid).copied(),
-                recent.hero_width,
-                &self.row_state(hero.appid, Spot::Recent),
+            let hero_id = hero.appid;
+            let big = context_menu(
+                u64::from(hero_id),
+                hero_card(
+                    hero,
+                    self.last_played.get(&hero_id).copied(),
+                    recent.hero_width,
+                    &self.row_state(hero_id, Spot::Recent),
+                ),
+                move || self.game_menu(hero_id, false),
             );
             let covers = recent
                 .covers
