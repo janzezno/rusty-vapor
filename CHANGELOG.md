@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   news, a friend, a friend request, a chat message or a download: the matching
   actions, including copying a friend code or a message's text.
 
+### Changed
+
+- On a window narrower than 1200 pixels, the friends panel shrinks to a
+  column of faces, so the page keeps its room. A face opens that chat, and
+  the button above them opens the full list; both open over the page.
+- On a narrow page, a game's Play button and its heart and gear share one
+  line, and the facts (platform, size, last played) sit on a line under
+  them instead of wrapping into a column.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

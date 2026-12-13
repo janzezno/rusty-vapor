@@ -26,6 +26,10 @@ const SIDE_WIDTH: f32 = 300.0;
 const STACK_BELOW: f32 = 820.0;
 /// Width of the big Play/Install button, and of the reason under it.
 const ACTION_WIDTH: f32 = 170.0;
+/// The narrowest page that fits the button, the five facts and the icons on
+/// one line. Below it the facts get a line of their own under the button,
+/// rather than squeeze into a column beside it.
+const ACTION_ROW_FROM: f32 = 980.0;
 
 impl App {
     pub(crate) fn game_view(&self, appid: u32) -> Element<'_, Message> {
@@ -132,7 +136,15 @@ impl App {
         let platform = if windows { "Windows" } else { Platform::current().name() };
 
         let fact = |label: &str, value: String| {
-            column![caps(label), text(value).size(theme::BODY_SIZE).font(theme::MEDIUM)].spacing(4)
+            // A value keeps to one line: the row wraps whole facts instead.
+            column![
+                caps(label),
+                text(value)
+                    .size(theme::BODY_SIZE)
+                    .font(theme::MEDIUM)
+                    .wrapping(text::Wrapping::None)
+            ]
+            .spacing(4)
         };
         // The facts take what room is left and wrap on to more lines on a
         // narrow page instead of pushing the icons off the edge.
@@ -176,27 +188,33 @@ impl App {
         .wrap()
         .vertical_spacing(12);
 
-        container(
-            row![
-                main_action(
-                    app,
-                    install,
-                    game,
-                    &self.launch_info,
-                    self.cloud_note(app.appid),
-                    self.cloud_syncing(app.appid)
-                ),
+        let action = main_action(
+            app,
+            install,
+            game,
+            &self.launch_info,
+            self.cloud_note(app.appid),
+            self.cloud_syncing(app.appid),
+        );
+        let favourite = self.favourite_button(app.appid);
+        let properties = icon_button(icons::SETTINGS, "Properties", Some(Message::OpenProperties(app.appid)));
+        let bar: Element<'a, Message> = if self.page_width() < ACTION_ROW_FROM {
+            column![
+                row![action, space().width(Fill), favourite, properties]
+                    .spacing(4)
+                    .align_y(Center),
                 facts,
-                self.favourite_button(app.appid),
-                icon_button(icons::SETTINGS, "Properties", Some(Message::OpenProperties(app.appid))),
             ]
-            .spacing(28)
-            .align_y(Center),
-        )
-        .padding([16, 20])
-        .width(Fill)
-        .style(theme::card)
-        .into()
+            .spacing(16)
+            .into()
+        } else {
+            row![action, facts, favourite, properties]
+                .spacing(28)
+                .align_y(Center)
+                .into()
+        };
+
+        container(bar).padding([16, 20]).width(Fill).style(theme::card).into()
     }
 
     /// The heart that marks the game as a favourite, lit while it is one.

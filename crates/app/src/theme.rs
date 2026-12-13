@@ -186,6 +186,20 @@ pub fn side_panel(_theme: &Theme) -> container::Style {
     }
 }
 
+/// The friends panel opened over the page on a narrow window: the side
+/// panel with a drop shadow toward the page it covers.
+pub fn floating_panel(theme: &Theme) -> container::Style {
+    container::Style {
+        border: border::rounded(PANEL_RADIUS).color(BORDER).width(1),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+            offset: Vector::new(-6.0, 0.0),
+            blur_radius: 24.0,
+        },
+        ..side_panel(theme)
+    }
+}
+
 /// The nav rail and the status bar: the window itself.
 pub fn chrome(_theme: &Theme) -> container::Style {
     container::Style {

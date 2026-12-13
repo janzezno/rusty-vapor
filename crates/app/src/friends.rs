@@ -11,7 +11,7 @@ use steam_core::friends::{ChatView, FriendRow, FriendsView, Presence, Status};
 
 use crate::context_menu::context_menu;
 use crate::menus::{self, Request};
-use crate::ui::{avatar, caps, count_badge, icon, icon_button, one_line, presence_color};
+use crate::ui::{avatar, caps, count_badge, hint, icon, icon_button, one_line, presence_color};
 use crate::{Message, icons, theme};
 
 const WIDTH: f32 = 290.0;
@@ -21,32 +21,59 @@ const AVATAR: f32 = 36.0;
 const BUBBLE_WIDTH: f32 = 260.0;
 /// Avatars shown in the collapsed friend requests row.
 const REQUEST_FACES: usize = 3;
+/// The docked panel on a narrow window: one column of faces.
+const STRIP_WIDTH: f32 = 60.0;
 
 /// The chat's message field, to focus when a chat opens.
 pub fn chat_input_id() -> Id {
     Id::new("chat-input")
 }
 
-/// How wide the panel is drawn for `view`.
-pub fn width(view: &FriendsView) -> f32 {
-    if chat_shown(view) { CHAT_WIDTH } else { WIDTH }
+/// How much of the window's width the docked panel takes for `view`: on a
+/// `narrow` window only the strip of faces, since the list and the chat open
+/// over the page there.
+pub fn width(view: &FriendsView, narrow: bool) -> f32 {
+    if narrow {
+        STRIP_WIDTH
+    } else if chat_shown(view) {
+        CHAT_WIDTH
+    } else {
+        WIDTH
+    }
 }
 
-fn chat_shown(view: &FriendsView) -> bool {
+/// Whether `view` has a chat open that the panel shows.
+pub fn chat_shown(view: &FriendsView) -> bool {
     view.chat.is_some() && view.online && view.status != Status::Offline
 }
 
+/// The full panel: the open chat, or the list with its "add friend" field.
+/// `floating` draws it over the page, raised and with a way to close the
+/// list, for a narrow window.
 pub fn panel<'a>(
     view: &'a FriendsView,
     add_input: &'a str,
     chat_input: &'a str,
     requests_open: bool,
     library: &'a [OwnedApp],
+    floating: bool,
 ) -> Element<'a, Message> {
+    let style = if floating {
+        theme::floating_panel
+    } else {
+        theme::side_panel
+    };
     if let Some(chat) = view.chat.as_ref().filter(|_| chat_shown(view)) {
-        return frame(chat_view(chat, chat_input), CHAT_WIDTH);
+        return frame(chat_view(chat, chat_input), CHAT_WIDTH, style);
     }
-    let title = text("Friends").size(theme::SECTION).font(theme::BOLD);
+    let mut title = row![text("Friends").size(theme::SECTION).font(theme::BOLD).width(Fill)].align_y(Center);
+    if floating {
+        title = title.push(icon_button(
+            icons::CHEVRON_RIGHT,
+            "Close friends list",
+            Some(Message::ShowFriendsList(false)),
+        ));
+    }
 
     let body: Element<'a, Message> = if !view.online {
         quiet_note("Friends show while you're signed in to Steam.")
@@ -138,17 +165,107 @@ pub fn panel<'a>(
         column![top, list].spacing(10).into()
     };
 
-    frame(column![title, body].spacing(14).into(), WIDTH)
+    frame(column![title, body].spacing(14).into(), WIDTH, style)
 }
 
 /// The panel's box: a rounded panel a step below the page.
-fn frame<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
+fn frame<'a>(
+    content: Element<'a, Message>,
+    width: f32,
+    style: fn(&iced::Theme) -> container::Style,
+) -> Element<'a, Message> {
     container(content)
         .width(width)
         .height(Fill)
         .padding([20, 16])
+        .style(style)
+        .into()
+}
+
+/// The docked panel on a narrow window: a button that opens the list, then
+/// a face for each friend, in the list's order. A face opens that chat.
+pub fn strip(view: &FriendsView) -> Element<'_, Message> {
+    let mut open = row![icon(icons::USERS, 18)].spacing(4).align_y(Center);
+    if !view.requests.is_empty() {
+        open = open.push(count_badge(view.requests.len()));
+    }
+    let open = hint(
+        button(container(open).center_x(Fill))
+            .width(Fill)
+            .padding([9, 0])
+            .style(theme::ghost)
+            .on_press(Message::ShowFriendsList(true)),
+        "Friends list",
+    );
+    let mut items = column![open].spacing(10).align_x(Center);
+    if view.online && view.status != Status::Offline {
+        let now = now();
+        let faces = column(
+            [
+                Presence::InGame..=Presence::InGame,
+                Presence::Online..=Presence::Busy,
+                Presence::Offline..=Presence::Offline,
+            ]
+            .into_iter()
+            .flat_map(|presences| view.friends.iter().filter(move |f| presences.contains(&f.presence)))
+            .map(|f| face(f, now)),
+        )
+        .spacing(6)
+        .align_x(Center)
+        .width(Fill);
+        items = items.push(separator()).push(scrollable(faces).height(Fill).direction(
+            scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(0).scroller_width(0)),
+        ));
+    }
+    container(items)
+        .width(STRIP_WIDTH)
+        .height(Fill)
+        .padding([12, 6])
         .style(theme::side_panel)
         .into()
+}
+
+/// A friend in the strip: the avatar with its status dot and unread count,
+/// and who and what in a tooltip.
+fn face(friend: &FriendRow, now: u64) -> Element<'_, Message> {
+    let offline = friend.presence == Presence::Offline;
+    let picture = avatar(
+        friend.avatar.as_deref(),
+        &friend.name,
+        AVATAR,
+        Some(presence_color(friend.presence)),
+        offline,
+    );
+    let picture: Element<'_, Message> = if friend.unread > 0 {
+        // On the avatar's top-right corner: the strip has no room beside it,
+        // and the status dot holds the bottom-right one.
+        iced::widget::stack![
+            picture,
+            container(count_badge(friend.unread as usize))
+                .align_right(Fill)
+                .align_top(Fill),
+        ]
+        .into()
+    } else {
+        picture
+    };
+    let (detail, color) = detail(friend, now);
+    let tip = column![
+        text(&friend.name).size(theme::META).font(theme::SEMIBOLD),
+        text(detail).size(12).style(theme::colored(color)),
+    ]
+    .spacing(2);
+    let button = button(picture)
+        .padding(4)
+        .style(theme::list_row)
+        .on_press(Message::OpenChat(Some(friend.steamid)));
+    tooltip(
+        button,
+        container(tip).padding([6, 10]).style(theme::tooltip),
+        tooltip::Position::Left,
+    )
+    .gap(6)
+    .into()
 }
 
 fn separator<'a>() -> Element<'a, Message> {
