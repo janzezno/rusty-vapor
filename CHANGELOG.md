@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Each release also has a build for Windows on x86-64 to download, as a zip
+  with `rusty-vapor.exe` and `THIRD-PARTY-LICENSES.txt`. It opens no console
+  window.
 - Right-click opens a menu of what you can do with the thing under the
   pointer. On a game's cover, list row or page banner: play (with every
   launch option), stop, install, pause or resume, open its page, mark it as a

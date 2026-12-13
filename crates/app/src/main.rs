@@ -3,6 +3,9 @@
 //! All network work happens in the `steam-core` client task. This file only
 //! keeps screen state, renders it, and turns button presses into commands.
 
+// Without this a release build on Windows opens a console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod clock;
 mod cloud;
 mod context_menu;
