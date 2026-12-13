@@ -7,13 +7,15 @@ use iced::widget::{
     text, text_input,
 };
 use iced::{Center, Element, Fill};
-use steam_core::art::{ArtIndex, ArtKind};
+use steam_core::art::ArtKind;
 use steam_core::depots::Platform;
 use steam_core::games::{GameState, LaunchInfo};
 use steam_core::installer::InstallState;
 use steam_core::launch::{self, LaunchOption};
 use steam_core::{AppKind, OwnedApp};
 
+use crate::pictures::Pictures;
+use crate::shell::Page;
 use crate::ui::{caps, hint, icon, icon_button, icon_label, one_line, page_title, seeded_color, tag};
 use crate::{App, Message, icons, theme};
 
@@ -302,7 +304,8 @@ impl App {
     }
 
     /// Asks for the pictures of the apps in view that aren't on disk or
-    /// asked for yet: icons in the list, covers in the grid.
+    /// asked for yet: icons in the list, covers in the grid. While the
+    /// library is the open page, those on disk are decoded too.
     pub(crate) fn want_art(&mut self) {
         let Some(apps) = self.library.clone() else { return };
         let ids: Vec<(u32, ArtKind)> = match self.view {
@@ -341,9 +344,12 @@ impl App {
                 ids
             }
         };
+        if self.page == Page::Library {
+            self.art.want(ids.iter().copied());
+        }
         let mut wanted = Vec::new();
         for id in ids {
-            if !self.art.contains_key(&id) && self.art_requested.insert(id) {
+            if !self.art.on_disk(&id) && self.art_requested.insert(id) {
                 wanted.push(id);
             }
         }
@@ -490,7 +496,7 @@ pub(crate) struct RowState<'a> {
     pub(crate) confirming: bool,
     pub(crate) hovered: bool,
     pub(crate) spot: Spot,
-    pub(crate) art: &'a ArtIndex,
+    pub(crate) art: &'a Pictures,
 }
 
 fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> {
@@ -548,9 +554,9 @@ fn app_row<'a>(app: &'a OwnedApp, state: &RowState<'a>) -> Element<'a, Message> 
 }
 
 /// The game's icon, or a stand-in until it's downloaded (or when Steam has none).
-fn app_icon<'a>(app: &'a OwnedApp, art: &ArtIndex) -> Element<'a, Message> {
+fn app_icon<'a>(app: &'a OwnedApp, art: &Pictures) -> Element<'a, Message> {
     match art.get(&(app.appid, ArtKind::Icon)) {
-        Some(path) => image(image::Handle::from_path(path))
+        Some(handle) => image(handle)
             .width(TILE)
             .height(TILE)
             .border_radius(theme::RADIUS)

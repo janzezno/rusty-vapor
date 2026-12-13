@@ -258,7 +258,16 @@ pub fn spawn(http: HttpClient, tell: impl Fn(Arc<ArtIndex>) + Send + 'static) ->
     ArtSender(tx)
 }
 
-type Done = ((u32, ArtKind), Option<PathBuf>);
+/// Pictures looked for: the file, or `None` when Steam has none or it failed.
+type Done = Vec<((u32, ArtKind), Option<PathBuf>)>;
+
+/// One picture to look for on disk, then download if it isn't there.
+struct Job {
+    request: ArtRequest,
+    file: PathBuf,
+    /// Marks a picture Steam doesn't have.
+    missing: PathBuf,
+}
 
 struct Worker {
     dir: Option<PathBuf>,
@@ -292,13 +301,15 @@ impl Worker {
         loop {
             tokio::select! {
                 batch = requests.recv() => match batch {
-                    Some(batch) => batch.into_iter().for_each(|r| self.want(r)),
+                    Some(batch) => self.want(batch),
                     None => return,
                 },
-                Some((key, path)) = self.done_rx.recv() => {
-                    if let Some(path) = path {
-                        self.ready.insert(key, path);
-                        dirty = true;
+                Some(done) = self.done_rx.recv() => {
+                    for (key, path) in done {
+                        if let Some(path) = path {
+                            self.ready.insert(key, path);
+                            dirty = true;
+                        }
                     }
                 }
                 _ = tick.tick(), if dirty => {
@@ -309,37 +320,60 @@ impl Worker {
         }
     }
 
-    fn want(&mut self, request: ArtRequest) {
-        let id = (request.appid, request.kind);
+    /// Looks for a batch's pictures on disk in one go, so those already
+    /// there reach the UI together rather than over several ticks, and
+    /// downloads the rest.
+    fn want(&mut self, batch: Vec<ArtRequest>) {
         let Some(dir) = &self.dir else { return };
-        if !self.tried.insert(id) {
+        let jobs: Vec<Job> = batch
+            .into_iter()
+            .filter(|request| self.tried.insert((request.appid, request.kind)))
+            .map(|request| {
+                let folder = dir.join(request.appid.to_string());
+                let stem = format!("{}-{}", request.kind.name(), key(&request.source));
+                Job {
+                    file: folder.join(format!("{stem}.{}", request.kind.extension())),
+                    missing: folder.join(format!("{stem}.none")),
+                    request,
+                }
+            })
+            .collect();
+        if jobs.is_empty() {
             return;
         }
-        let folder = dir.join(request.appid.to_string());
-        let stem = format!("{}-{}", request.kind.name(), key(&request.source));
-        let file = folder.join(format!("{stem}.{}", request.kind.extension()));
-        let missing = folder.join(format!("{stem}.none"));
         let (http, limit, done) = (self.http.clone(), self.limit.clone(), self.done_tx.clone());
         tokio::spawn(async move {
-            let (on_disk, known_missing) = {
-                let (file, missing) = (file.clone(), missing.clone());
-                tokio::task::spawn_blocking(move || (file.is_file(), missing.is_file()))
-                    .await
-                    .unwrap_or_default()
-            };
-            if on_disk {
-                let _ = done.send((id, Some(file)));
-                return;
+            let (known, absent) = tokio::task::spawn_blocking(move || {
+                let mut known = Vec::new();
+                let mut absent = Vec::new();
+                for job in jobs {
+                    let id = (job.request.appid, job.request.kind);
+                    if job.file.is_file() {
+                        known.push((id, Some(job.file)));
+                    } else if job.missing.is_file() {
+                        known.push((id, None));
+                    } else {
+                        absent.push(job);
+                    }
+                }
+                (known, absent)
+            })
+            .await
+            .unwrap_or_default();
+            if !known.is_empty() {
+                let _ = done.send(known);
             }
-            if known_missing {
-                let _ = done.send((id, None));
-                return;
+            for job in absent {
+                let (http, limit, done) = (http.clone(), limit.clone(), done.clone());
+                tokio::spawn(async move {
+                    let Ok(_permit) = limit.acquire_owned().await else {
+                        return;
+                    };
+                    let id = (job.request.appid, job.request.kind);
+                    let found = fetch(&http, &job.request, job.file, job.missing).await;
+                    let _ = done.send(vec![(id, found)]);
+                });
             }
-            let Ok(_permit) = limit.acquire_owned().await else {
-                return;
-            };
-            let found = fetch(&http, &request, file, missing).await;
-            let _ = done.send((id, found));
         });
     }
 }

@@ -58,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Covers no longer pop in late when you scroll back to them, and the
+  pictures already downloaded show together at startup instead of a few at
+  a time. Up to 64 MB of decoded pictures stay in memory for this.
 - Games whose depot leaves the executable flag off a program that a launch
   script runs, such as Satisfactory Modeler, no longer fail with exit status
   126. Installed files are now all executable, as in the official client.

@@ -115,6 +115,7 @@ dependencies = [
  "image",
  "libc",
  "steam-core",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "windows-sys 0.101.0",
