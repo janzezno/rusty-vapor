@@ -6,7 +6,10 @@
 //! the shim needs to answer most Steamworks calls on its own. Later changes
 //! (signing in or out) follow as more [`ToGame`] messages. Stats and
 //! achievements go through rusty-vapor to Steam: [`RequestStats`] is answered
-//! by [`Stats`], and [`StoreStats`] by [`StatsStored`].
+//! by [`Stats`], and [`StoreStats`] by [`StatsStored`]. Auth session tickets
+//! do too: [`GetAuthTicket`] is answered by [`AuthTicket`] and later
+//! [`AuthTicketConfirmed`], and [`BeginAuthSession`] by
+//! [`AuthSessionValidated`]. [`session_ticket`] reads such a ticket on both ends.
 //!
 //! Each message is a protobuf, preceded by its length as a little-endian
 //! `u32`. This crate only uses `std` and `prost`, so the shim stays small.
@@ -14,6 +17,8 @@
 use std::io::{self, Read, Write};
 
 use prost::Message;
+
+pub mod session_ticket;
 
 /// The socket's path, set for games rusty-vapor starts.
 pub const ENV_SOCKET: &str = "RUSTY_VAPOR_IPC";
@@ -25,11 +30,13 @@ pub const MAX_FRAME: usize = 16 << 20;
 /// From the game to rusty-vapor.
 #[derive(Clone, PartialEq, Message)]
 pub struct FromGame {
-    #[prost(oneof = "from_game::Msg", tags = "1, 2, 3")]
+    #[prost(oneof = "from_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7")]
     pub msg: Option<from_game::Msg>,
 }
 
+/// The kinds of [`FromGame`] message.
 pub mod from_game {
+    /// One message from the game.
     #[derive(Clone, PartialEq, prost::Oneof)]
     pub enum Msg {
         #[prost(message, tag = "1")]
@@ -38,17 +45,27 @@ pub mod from_game {
         RequestStats(super::RequestStats),
         #[prost(message, tag = "3")]
         StoreStats(super::StoreStats),
+        #[prost(message, tag = "4")]
+        GetAuthTicket(super::GetAuthTicket),
+        #[prost(message, tag = "5")]
+        CancelAuthTicket(super::CancelAuthTicket),
+        #[prost(message, tag = "6")]
+        BeginAuthSession(super::BeginAuthSession),
+        #[prost(message, tag = "7")]
+        EndAuthSession(super::EndAuthSession),
     }
 }
 
 /// From rusty-vapor to the game.
 #[derive(Clone, PartialEq, Message)]
 pub struct ToGame {
-    #[prost(oneof = "to_game::Msg", tags = "1, 2, 3, 4")]
+    #[prost(oneof = "to_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7")]
     pub msg: Option<to_game::Msg>,
 }
 
+/// The kinds of [`ToGame`] message.
 pub mod to_game {
+    /// One message to the game.
     #[derive(Clone, PartialEq, prost::Oneof)]
     pub enum Msg {
         #[prost(message, tag = "1")]
@@ -59,6 +76,12 @@ pub mod to_game {
         Stats(super::Stats),
         #[prost(message, tag = "4")]
         StatsStored(super::StatsStored),
+        #[prost(message, tag = "5")]
+        AuthTicket(super::AuthTicket),
+        #[prost(message, tag = "6")]
+        AuthTicketConfirmed(super::AuthTicketConfirmed),
+        #[prost(message, tag = "7")]
+        AuthSessionValidated(super::AuthSessionValidated),
     }
 }
 
@@ -238,6 +261,112 @@ pub struct StatsStored {
     /// Values Steam refused, and the values it kept instead.
     #[prost(message, repeated, tag = "2")]
     pub reverted: Vec<StatValue>,
+}
+
+/// `EResult::Fail`.
+pub const RESULT_FAIL: i32 = 2;
+
+/// Asks for an auth session ticket for the signed-in player in the game.
+/// Answered at once by [`AuthTicket`], then by [`AuthTicketConfirmed`] when
+/// Steam knows the ticket is in use.
+#[derive(Clone, PartialEq, Message)]
+pub struct GetAuthTicket {
+    /// The game's handle for the ticket (`HAuthTicket`), never 0. The answers carry it.
+    #[prost(uint32, tag = "1")]
+    pub handle: u32,
+    /// A ticket for a web service (`GetAuthTicketForWebApi`) rather than
+    /// for a game server or peer (`GetAuthSessionTicket`).
+    #[prost(bool, tag = "2")]
+    pub for_web_api: bool,
+    /// The web service's name, which Steam checks the ticket against; may be empty.
+    #[prost(string, tag = "3")]
+    pub identity: String,
+}
+
+/// The ticket asked for with [`GetAuthTicket`], or why there is none.
+#[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
+pub struct AuthTicket {
+    #[prost(uint32, tag = "1")]
+    pub handle: u32,
+    /// Steam's `EResult`; the ticket is empty unless it is [`RESULT_OK`].
+    #[prost(int32, tag = "2")]
+    pub eresult: i32,
+    /// A secret: whoever holds it can pass as the player until it is cancelled.
+    #[prost(bytes = "vec", tag = "3")]
+    pub ticket: Vec<u8>,
+}
+
+impl std::fmt::Debug for AuthTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthTicket")
+            .field("handle", &self.handle)
+            .field("eresult", &self.eresult)
+            .field("ticket", &format_args!("<{} bytes>", self.ticket.len()))
+            .finish()
+    }
+}
+
+/// Steam's answer to a ticket from [`GetAuthTicket`] being put in use.
+#[derive(Clone, PartialEq, Message)]
+pub struct AuthTicketConfirmed {
+    #[prost(uint32, tag = "1")]
+    pub handle: u32,
+    /// Steam's `EResult`.
+    #[prost(int32, tag = "2")]
+    pub eresult: i32,
+}
+
+/// The game no longer uses a ticket from [`GetAuthTicket`]; whoever checked
+/// it is told so.
+#[derive(Clone, PartialEq, Message)]
+pub struct CancelAuthTicket {
+    #[prost(uint32, tag = "1")]
+    pub handle: u32,
+}
+
+/// Asks Steam to check another player's ticket. The shim has already checked
+/// its form; [`AuthSessionValidated`] brings Steam's answer.
+#[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
+pub struct BeginAuthSession {
+    /// The player the ticket should be from.
+    #[prost(fixed64, tag = "1")]
+    pub steamid: u64,
+    /// As the player sent it. A secret, as with [`AuthTicket::ticket`].
+    #[prost(bytes = "vec", tag = "2")]
+    pub ticket: Vec<u8>,
+}
+
+impl std::fmt::Debug for BeginAuthSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BeginAuthSession")
+            .field("steamid", &self.steamid)
+            .field("ticket", &format_args!("<{} bytes>", self.ticket.len()))
+            .finish()
+    }
+}
+
+/// The game is done with a player whose ticket it checked.
+#[derive(Clone, PartialEq, Message)]
+pub struct EndAuthSession {
+    #[prost(fixed64, tag = "1")]
+    pub steamid: u64,
+}
+
+/// Steam's verdict on a player's ticket, from [`BeginAuthSession`]. It can
+/// come again later, when the ticket is cancelled or the player leaves Steam.
+#[derive(Clone, PartialEq, Message)]
+pub struct AuthSessionValidated {
+    #[prost(fixed64, tag = "1")]
+    pub steamid: u64,
+    /// Steam's `EAuthSessionResponse`: 0 means the ticket is good.
+    #[prost(int32, tag = "2")]
+    pub response: i32,
+    /// The account that owns the game the player is playing, which differs
+    /// from [`AuthSessionValidated::steamid`] for a borrowed game; 0 if Steam didn't say.
+    #[prost(fixed64, tag = "3")]
+    pub owner_steamid: u64,
 }
 
 /// `msg` with its length in front, ready to write.

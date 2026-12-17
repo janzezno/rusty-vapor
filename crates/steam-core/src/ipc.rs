@@ -6,9 +6,9 @@
 //! game's ownership ticket if there is one. A shim that
 //! connects with a known token gets a [`Session`] for that game, built from
 //! the [`Account`] the client keeps up to date, and then a [`Logon`] message
-//! whenever the sign-in state changes. Requests for stats go to Steam
-//! through the account's connection. See the `game-ipc` crate for the
-//! messages.
+//! whenever the sign-in state changes. Requests for stats and auth tickets go
+//! to Steam through the account's connection; [`Ipc::auth_tickets`] keeps the
+//! tickets in use. See the `game-ipc` crate for the messages.
 
 use std::collections::HashMap;
 use std::io;
@@ -17,13 +17,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use game_ipc::{
-    Dlc, FromGame, InstalledApp, Logon, RESULT_NO_CONNECTION, Session, Stats, StatsStored, ToGame, from_game, to_game,
+    AuthSessionValidated, AuthTicket, AuthTicketConfirmed, Dlc, FromGame, InstalledApp, Logon, RESULT_FAIL,
+    RESULT_NO_CONNECTION, RESULT_OK, Session, Stats, StatsStored, ToGame, from_game, to_game,
 };
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 
+use crate::auth_tickets::{AuthTickets, GameId};
 use crate::games::Account;
 use crate::library::AppKind;
 use crate::stats;
@@ -32,6 +34,16 @@ use crate::stats;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The only language rusty-vapor installs games in so far.
 const LANGUAGE: &str = "english";
+/// How long a new auth ticket waits for Steam to confirm it. Steam doesn't
+/// always confirm a ticket it took (SteamKit issue 1567), so the game is then
+/// told it is good anyway.
+const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a new auth ticket waits for a new ownership ticket, when the one
+/// from the game's start is missing or expired.
+const OWNERSHIP_TIMEOUT: Duration = Duration::from_secs(5);
+/// `EAuthSessionResponse::AuthTicketInvalid`, for a ticket rusty-vapor
+/// couldn't read or couldn't send to Steam.
+const RESPONSE_TICKET_INVALID: i32 = 8;
 
 /// What a game start's token stands for.
 #[derive(Clone)]
@@ -54,6 +66,7 @@ struct Inner {
     /// Tokens of started games, and what each start was given.
     tokens: Mutex<HashMap<String, Grant>>,
     account: watch::Sender<Account>,
+    auth: AuthTickets,
 }
 
 impl Ipc {
@@ -81,6 +94,7 @@ impl Ipc {
             userdata,
             tokens: Mutex::default(),
             account: watch::Sender::new(Account::default()),
+            auth: AuthTickets::default(),
         });
         tokio::spawn(accept(listener, inner.clone()));
         tracing::info!(path = %inner.path.display(), "listening for games");
@@ -113,6 +127,28 @@ impl Ipc {
     /// Changes what games are told; connected games hear about sign-ins and sign-outs.
     pub fn update(&self, change: impl FnOnce(&mut Account)) {
         self.inner.account.send_modify(change);
+    }
+
+    /// The auth tickets connected games use. The client hands it Steam's
+    /// messages about them, and tells it about each new connection.
+    pub fn auth_tickets(&self) -> &AuthTickets {
+        &self.inner.auth
+    }
+}
+
+/// Keeps a connected game's auth tickets until it goes.
+struct AuthGame<'a> {
+    inner: &'a Inner,
+    id: GameId,
+}
+
+impl Drop for AuthGame<'_> {
+    fn drop(&mut self) {
+        let conn = {
+            let account = self.inner.account.borrow();
+            account.conn.clone().filter(|_| account.logged_on)
+        };
+        self.inner.auth.remove_game(self.id, conn.as_ref());
     }
 }
 
@@ -204,10 +240,19 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
         )
     };
     write(&mut writer, &to_game::Msg::Session(session)).await?;
+    // Messages for the game that don't answer a request of its own.
+    let (notes_tx, mut notes) = mpsc::unbounded_channel();
+    let auth = AuthGame {
+        inner,
+        id: inner.auth.add_game(notes_tx.clone()),
+    };
     let mut game = Game {
         appid,
         name: name.unwrap_or_else(|| format!("App {appid}")),
         stats: stats::GameStats::default(),
+        auth_id: auth.id,
+        ownership: grant.ticket.to_vec(),
+        notes: notes_tx,
     };
 
     // Read on a task of its own: a read cut off half-way would lose bytes.
@@ -244,7 +289,7 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
                         let account = account.borrow();
                         account.conn.clone().filter(|_| account.logged_on)
                     };
-                    if let Some(reply) = answer(&mut game, msg, conn).await {
+                    if let Some(reply) = answer(&mut game, msg, conn, &inner.auth).await {
                         write(&mut writer, &reply).await?;
                     }
                 }
@@ -256,6 +301,7 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
                 Some(Err(err)) => return Err(err),
                 None => return Ok(()),
             },
+            Some(note) = notes.recv() => write(&mut writer, &note).await?,
         }
     }
 }
@@ -266,14 +312,115 @@ struct Game {
     name: String,
     /// As Steam last sent them, with the game's stores since.
     stats: stats::GameStats,
+    auth_id: GameId,
+    /// Steam's ownership ticket for the game, which its auth tickets carry;
+    /// empty if there is none.
+    ownership: Vec<u8>,
+    /// For messages sent later, once Steam answers.
+    notes: mpsc::UnboundedSender<to_game::Msg>,
+}
+
+impl Game {
+    /// The ownership ticket, first asking Steam for a new one if the one from
+    /// the game's start is missing or about to expire. An auth ticket carrying
+    /// an expired one is refused.
+    async fn fresh_ownership(&mut self, conn: &steam_net::Connection) -> &[u8] {
+        const MARGIN: u32 = 60;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as u32);
+        let stale = crate::tickets::parse(&self.ownership).is_none_or(|t| t.expires < now.saturating_add(MARGIN));
+        if stale {
+            match tokio::time::timeout(OWNERSHIP_TIMEOUT, crate::tickets::fetch(conn, self.appid)).await {
+                Ok(Ok(ticket)) => self.ownership = ticket,
+                Ok(Err(err)) => tracing::warn!(appid = self.appid, %err, "no ownership ticket from Steam"),
+                Err(_) => tracing::warn!(appid = self.appid, "Steam did not send the ownership ticket in time"),
+            }
+        }
+        &self.ownership
+    }
 }
 
 /// Answers a request from the game, asking Steam through `conn` (if signed in).
-async fn answer(game: &mut Game, msg: from_game::Msg, conn: Option<steam_net::Connection>) -> Option<to_game::Msg> {
-    const FAIL: i32 = 2;
+async fn answer(
+    game: &mut Game,
+    msg: from_game::Msg,
+    conn: Option<steam_net::Connection>,
+    auth: &AuthTickets,
+) -> Option<to_game::Msg> {
+    const FAIL: i32 = RESULT_FAIL;
     let appid = game.appid;
     Some(match msg {
         from_game::Msg::Hello(_) => return None,
+        from_game::Msg::GetAuthTicket(req) => {
+            let handle = req.handle;
+            let failed = |eresult| {
+                to_game::Msg::AuthTicket(AuthTicket {
+                    handle,
+                    eresult,
+                    ticket: Vec::new(),
+                })
+            };
+            let Some(conn) = conn else {
+                return Some(failed(RESULT_NO_CONNECTION));
+            };
+            let web_api = req.for_web_api.then_some(req.identity.as_str());
+            let id = game.auth_id;
+            let ownership = game.fresh_ownership(&conn).await;
+            match auth.create(&conn, id, handle, appid, ownership, web_api) {
+                Ok((ticket, confirmed)) => {
+                    let notes = game.notes.clone();
+                    tokio::spawn(async move {
+                        let eresult = match tokio::time::timeout(ACK_TIMEOUT, confirmed).await {
+                            Ok(Ok(())) => RESULT_OK,
+                            // Cancelled, or the game left, before Steam answered.
+                            Ok(Err(_)) => FAIL,
+                            Err(_) => {
+                                tracing::info!(
+                                    appid,
+                                    handle,
+                                    "Steam did not confirm the auth ticket; it may work anyway"
+                                );
+                                RESULT_OK
+                            }
+                        };
+                        let _ = notes.send(to_game::Msg::AuthTicketConfirmed(AuthTicketConfirmed {
+                            handle,
+                            eresult,
+                        }));
+                    });
+                    to_game::Msg::AuthTicket(AuthTicket {
+                        handle,
+                        eresult: RESULT_OK,
+                        ticket,
+                    })
+                }
+                Err(err) => {
+                    tracing::warn!(appid, %err, "no auth ticket for the game");
+                    failed(FAIL)
+                }
+            }
+        }
+        from_game::Msg::CancelAuthTicket(cancel) => {
+            auth.cancel(conn.as_ref(), game.auth_id, cancel.handle);
+            return None;
+        }
+        from_game::Msg::BeginAuthSession(begin) => {
+            let steamid = begin.steamid;
+            let sent = conn.is_some_and(|conn| auth.begin(&conn, game.auth_id, appid, steamid, &begin.ticket));
+            if sent {
+                return None;
+            }
+            to_game::Msg::AuthSessionValidated(AuthSessionValidated {
+                steamid,
+                response: RESPONSE_TICKET_INVALID,
+                owner_steamid: 0,
+            })
+        }
+        from_game::Msg::EndAuthSession(end) => {
+            auth.end(conn.as_ref(), game.auth_id, end.steamid);
+            return None;
+        }
         from_game::Msg::RequestStats(_) => {
             let stats = match conn {
                 None => Stats {
@@ -514,6 +661,50 @@ mod tests {
             Some(to_game::Msg::StatsStored(StatsStored {
                 eresult: RESULT_NO_CONNECTION,
                 reverted: vec![]
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_tickets_need_a_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ipc = Ipc::start(tmp.path().join("ipc.sock"), tmp.path().join("userdata")).unwrap();
+        let token = ipc.register(10, None);
+        let path = ipc.path().to_path_buf();
+        let replies = tokio::task::spawn_blocking(move || {
+            let mut stream = connect(&path, &token);
+            let _session: ToGame = game_ipc::read_message(&mut stream).unwrap();
+            let mut ask = |msg| {
+                game_ipc::write_message(&mut stream, &FromGame { msg: Some(msg) }).unwrap();
+                game_ipc::read_message::<ToGame>(&mut stream).unwrap().msg
+            };
+            let get = ask(from_game::Msg::GetAuthTicket(game_ipc::GetAuthTicket {
+                handle: 3,
+                for_web_api: false,
+                identity: String::new(),
+            }));
+            let begin = ask(from_game::Msg::BeginAuthSession(game_ipc::BeginAuthSession {
+                steamid: 7,
+                ticket: vec![1, 2, 3],
+            }));
+            (get, begin)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            replies.0,
+            Some(to_game::Msg::AuthTicket(AuthTicket {
+                handle: 3,
+                eresult: RESULT_NO_CONNECTION,
+                ticket: vec![],
+            }))
+        );
+        assert_eq!(
+            replies.1,
+            Some(to_game::Msg::AuthSessionValidated(AuthSessionValidated {
+                steamid: 7,
+                response: RESPONSE_TICKET_INVALID,
+                owner_steamid: 0,
             }))
         );
     }

@@ -4,6 +4,7 @@
 //! receives [`Update`]s. Nothing here depends on the UI toolkit.
 
 pub mod art;
+pub mod auth_tickets;
 pub mod auto_cloud;
 pub mod avatars;
 pub mod cache;

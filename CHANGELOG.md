@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Games started from rusty-vapor get auth session tickets while you're signed
+  in, so online multiplayer games that use them can prove who you are to a
+  server, another player or their web service. Games that host a match can
+  also have Steam check other players' tickets.
+
 ## [0.2.1] - 2026-12-13
 
 ### Added

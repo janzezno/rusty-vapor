@@ -4,7 +4,8 @@
 //! with the token in [`game_ipc::ENV_TOKEN`]. The [`Session`] that comes back
 //! doesn't change, except for the sign-in state, which a reader thread keeps
 //! up to date (and reports to the game as callbacks). The same thread takes
-//! rusty-vapor's answers about stats to [`crate::stats`]; requests go out
+//! rusty-vapor's answers about stats to [`crate::stats`], and about auth
+//! tickets to [`crate::auth`]; requests go out
 //! through [`Session::send`]. Without rusty-vapor
 //! (the game was started some other way, or the socket is gone) the shim
 //! still works, as an offline client that knows only the app id.
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use game_ipc::{FromGame, Hello, ToGame, from_game, to_game};
 
-use crate::{callbacks, stats};
+use crate::{auth, callbacks, stats};
 
 /// How long to wait for rusty-vapor to answer. Games call `SteamAPI_Init` on
 /// their main thread, so not long.
@@ -165,6 +166,15 @@ fn read_updates(session: &Session, mut stream: UnixStream) {
             Ok(ToGame {
                 msg: Some(to_game::Msg::StatsStored(stored)),
             }) => stats::stored(session, stored),
+            Ok(ToGame {
+                msg: Some(to_game::Msg::AuthTicket(ticket)),
+            }) => auth::received(ticket),
+            Ok(ToGame {
+                msg: Some(to_game::Msg::AuthTicketConfirmed(confirmed)),
+            }) => auth::confirmed(confirmed),
+            Ok(ToGame {
+                msg: Some(to_game::Msg::AuthSessionValidated(validated)),
+            }) => auth::validated(validated),
             Ok(_) => {}
             Err(err) => {
                 if err.kind() != io::ErrorKind::UnexpectedEof {

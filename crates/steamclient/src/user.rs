@@ -1,10 +1,10 @@
-//! `ISteamUser`: who is signed in. Auth tickets aren't available yet.
+//! `ISteamUser`: who is signed in, and auth session tickets (in [`crate::auth`]).
 
 use std::ffi::{CString, c_char, c_void};
 
-use crate::callbacks;
 use crate::interfaces::{Code, Slot, Version};
 use crate::session::{self, copy_str};
+use crate::{auth, callbacks};
 
 pub const CODE: Code = &[
     ("GetHSteamUser", get_hsteam_user as Slot),
@@ -14,7 +14,11 @@ pub const CODE: Code = &[
     ("GetAvailableVoice", voice_unavailable as Slot),
     ("GetVoice", voice_unavailable as Slot),
     ("DecompressVoice", voice_unavailable as Slot),
-    ("BeginAuthSession", begin_auth_session as Slot),
+    ("GetAuthSessionTicket", auth::get_auth_session_ticket as Slot),
+    ("GetAuthTicketForWebApi", auth::get_auth_ticket_for_web_api as Slot),
+    ("BeginAuthSession", auth::begin_auth_session as Slot),
+    ("EndAuthSession", auth::end_auth_session as Slot),
+    ("CancelAuthTicket", auth::cancel_auth_ticket as Slot),
     ("UserHasLicenseForApp", user_has_license_for_app as Slot),
 ];
 
@@ -49,12 +53,6 @@ unsafe extern "C" fn get_user_data_folder(_: *mut c_void, buf: *mut c_char, size
 
 /// `EVoiceResult`: `k_EVoiceResultNotInitialized`, so that no buffer is read as filled.
 extern "C" fn voice_unavailable(_: *mut c_void) -> i32 {
-    1
-}
-
-/// `EBeginAuthSessionResult`: `k_EBeginAuthSessionResultInvalidTicket`.
-/// Checking other players' tickets needs Steam's servers (not done yet).
-extern "C" fn begin_auth_session(_: *mut c_void) -> i32 {
     1
 }
 

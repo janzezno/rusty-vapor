@@ -158,6 +158,18 @@ impl Connection {
         self.inner.send_packet(Packet::new(emsg, header, body))
     }
 
+    /// Sends a message with a job id of its own, without waiting for a reply.
+    /// Steam answers some messages only when they carry one, but the answer
+    /// can't be matched to the request, so it arrives as an [`Event`].
+    ///
+    /// # Errors
+    /// [`Error::Closed`] if the connection is gone.
+    pub fn send_job(&self, emsg: EMsg, body: &impl prost::Message) -> Result<()> {
+        let mut header = self.inner.base_header();
+        header.jobid_source = Some(self.inner.next_job.fetch_add(1, Ordering::Relaxed));
+        self.inner.send_packet(Packet::new(emsg, header, body))
+    }
+
     /// Sends a request and waits for the reply that targets its job id.
     pub async fn call(&self, emsg: EMsg, body: &impl prost::Message) -> Result<Packet> {
         self.call_with_header(emsg, self.inner.base_header(), body).await

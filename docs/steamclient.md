@@ -126,6 +126,56 @@ signature right after the part whose length is the ticket's first `u32`.
 rusty-vapor fetches the ticket at each start while signed in, keeps the last
 one (`crates/steam-core/src/tickets.rs`), and passes it in the session.
 
+## Auth session tickets
+
+`ISteamUser`'s `GetAuthSessionTicket`, `GetAuthTicketForWebApi`,
+`CancelAuthTicket`, `BeginAuthSession` and `EndAuthSession` are in the shim's
+`auth.rs`. The tickets are made and reported to Steam by rusty-vapor
+(`crates/steam-core/src/auth_tickets.rs`), never by the shim.
+
+- After logon Steam sends game connect tokens (`ClientGameConnectTokens`,
+  EMsg 779), and more as they run out. Each token is 20 bytes: a token, the
+  SteamID and a time. A new connection drops the old tokens.
+- A ticket (all little-endian) is the token with its `u32` length (20), a
+  24-byte session header with its `u32` length (`1`, ticket type `2` for a
+  session ticket or `5` for a web API one, external IP from the ownership
+  ticket, internal IP `0`, ms since connecting, tickets made on this
+  connection), then the ownership ticket with its `u32` length.
+  `game_ipc::session_ticket` reads that layout on both sides.
+- Steam hears of every ticket in use in one `ClientAuthList` (5432), sent
+  whole on each change and again after reconnecting. It lists our own
+  tickets and the ones other players gave a game to check (`estate` 1, with
+  their SteamID). Each is named by the CRC-32 of its first 52 bytes
+  (token and session header). `app_ids` names every app that had a ticket
+  since rusty-vapor started, so that an app with none left gets its
+  tickets dropped. Steam answers only if the list carries a job id
+  (`Connection::send_job`).
+- `ClientAuthListAck` (5575) names the CRCs Steam took. That posts
+  `GetAuthSessionTicketResponse_t` (163: handle, `EResult`) or
+  `GetTicketForWebApiResponse_t` (168: handle, `EResult`, size, 2560 bytes
+  of ticket). Steam doesn't always acknowledge a ticket it took (SteamKit
+  issue 1567), so after 10 s the callback says OK anyway.
+- A web API ticket is reported with the service's name as `server_secret`,
+  spelled `str:<name>` with a trailing NUL. The live test shows Steam takes
+  it. It hasn't been checked against a web service's `AuthenticateUserTicket`.
+- `GetAuthSessionTicket` must return the ticket at once, so the shim waits up
+  to 6 s for rusty-vapor. rusty-vapor answers from the tokens it holds, and
+  fetches a new ownership ticket first if the one from the game's start is
+  missing or expires within a minute.
+- `BeginAuthSession` checks the ticket's form, SteamID, app id and expiry in
+  the shim, then lists it. `ClientTicketAuthComplete` (5429) brings Steam's
+  `EAuthSessionResponse`, posted as `ValidateAuthTicketResponse_t` (143:
+  SteamID, response, owner's SteamID, 20 bytes packed to 4). A ticket that
+  isn't good is taken off the list. With no connection the shim answers
+  `k_EBeginAuthSessionResultInvalidTicket`.
+- `ISteamGameServer` isn't implemented, so a game that hosts through it gets
+  the do-nothing object, and its `BeginAuthSession` returns 0 (OK) with no
+  callback after it.
+
+`crates/steam-core/tests/live_auth_tickets.rs` (`#[ignore]`) makes a session
+ticket and a web API ticket on the live network, waits for Steam to
+acknowledge both, and has the same session check the session ticket.
+
 ## Stats and achievements
 
 The shim implements `STEAMUSERSTATS_INTERFACE_VERSION010` to `013` (older
