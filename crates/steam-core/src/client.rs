@@ -642,6 +642,10 @@ impl Client {
         let steamid = online.conn.steamid().0;
         let name = online.account_name.clone();
         let conn = online.conn.clone();
+        #[cfg(target_os = "linux")]
+        if let Some(ipc) = self.games.ipc() {
+            ipc.auth_tickets().connected(&conn);
+        }
         self.update_games(|a| {
             a.conn = Some(conn);
             a.steamid = steamid;
@@ -734,7 +738,9 @@ impl Client {
                         return Ended::Disconnected;
                     }
                     Some(Event::Packet(packet)) => {
-                        self.social.on_packet(&packet, &online.conn, &self.apps);
+                        if !self.auth_ticket_packet(&packet) {
+                            self.social.on_packet(&packet, &online.conn, &self.apps);
+                        }
                     }
                     Some(Event::Disconnected) | None => return Ended::Disconnected,
                 },
@@ -916,6 +922,18 @@ impl Client {
         self.tell(Update::Library(self.apps.clone()));
         let apps = self.apps.clone();
         self.update_games(|a| a.apps = apps);
+    }
+
+    /// Hands Steam's messages about auth tickets to the games' socket.
+    /// `false` if `packet` is not one.
+    fn auth_ticket_packet(&self, packet: &steam_net::Packet) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(ipc) = self.games.ipc() {
+            return ipc.auth_tickets().on_packet(packet);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = packet;
+        false
     }
 
     /// Changes what running and future games are told about the account.

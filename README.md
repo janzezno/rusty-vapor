@@ -48,14 +48,17 @@ account, the DLC you own and where games are installed. Games wrapped in
 Steam's DRM get their ownership ticket, fetched when you start them while
 signed in and kept for offline starts. Achievements and stats work while
 signed in: games read them, and what they unlock or change is kept on Steam;
-an unlocked achievement shows as a desktop notification.
+an unlocked achievement shows as a desktop notification. While you're
+signed in, games also get auth session tickets, which most online
+multiplayer games use to prove who you are to their servers.
 The game page shows the signed-in player's achievement progress and can refresh it.
 Games that save through Steam Cloud's API have their saves synced with Steam
 Cloud before they start and after they exit, and you're asked which copy to
 keep when both changed. Auto-Cloud saves, which games keep in their own
 folders (under Proton, in the game's Wine prefix), sync the same way, with or
-without the stand-in. Not there yet: stats while offline, leaderboards and
-auth tickets (needed by most online multiplayer). Each game gets the stand-in through a private view of `~/.steam`,
+without the stand-in. Not there yet: stats while offline, leaderboards, and
+checking players' tickets in games that host through Steam's game server
+API. Each game gets the stand-in through a private view of `~/.steam`,
 which needs unprivileged user namespaces (allowed on Arch and Fedora, restricted
 by default on Ubuntu 24.04). Where it can't be used, Steamworks games are marked
 "May need Steam" and need the official client running.

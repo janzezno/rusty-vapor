@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex};
 
 use game_ipc::{
-    Achievement, Dlc, FromGame, InstalledApp, Logon, RESULT_OK, Session, Stat, StatKind, StatValue, Stats, StatsStored,
-    ToGame, from_game, to_game,
+    Achievement, AuthSessionValidated, AuthTicket, AuthTicketConfirmed, Dlc, FromGame, InstalledApp, Logon, RESULT_OK,
+    Session, Stat, StatKind, StatValue, Stats, StatsStored, ToGame, from_game, to_game,
 };
 
 use crate::callbacks::CallbackMsg;
@@ -128,19 +128,42 @@ fn game_sees_the_account_through_the_interfaces() {
         let answers = writer.clone();
         let requests = std::thread::spawn(move || {
             while let Ok(FromGame { msg: Some(msg) }) = game_ipc::read_message(&mut stream) {
-                let reply = match msg {
-                    from_game::Msg::RequestStats(_) => to_game::Msg::Stats(stats()),
+                let replies = match msg {
+                    from_game::Msg::RequestStats(_) => vec![to_game::Msg::Stats(stats())],
                     from_game::Msg::StoreStats(store) => {
                         stored_tx.send(store.values).unwrap();
-                        to_game::Msg::StatsStored(StatsStored {
+                        vec![to_game::Msg::StatsStored(StatsStored {
                             eresult: RESULT_OK,
                             reverted: vec![],
-                        })
+                        })]
                     }
+                    // A ticket at once, and Steam's confirmation right after:
+                    // sooner than a real one, which the shim must cope with.
+                    from_game::Msg::GetAuthTicket(get) => vec![
+                        to_game::Msg::AuthTicket(AuthTicket {
+                            handle: get.handle,
+                            eresult: RESULT_OK,
+                            ticket: vec![0xAB; 240],
+                        }),
+                        to_game::Msg::AuthTicketConfirmed(AuthTicketConfirmed {
+                            handle: get.handle,
+                            eresult: RESULT_OK,
+                        }),
+                    ],
+                    from_game::Msg::BeginAuthSession(begin) => {
+                        vec![to_game::Msg::AuthSessionValidated(AuthSessionValidated {
+                            steamid: begin.steamid,
+                            response: 0,
+                            owner_steamid: begin.steamid,
+                        })]
+                    }
+                    from_game::Msg::CancelAuthTicket(_) | from_game::Msg::EndAuthSession(_) => vec![],
                     from_game::Msg::Hello(_) => panic!("a second hello"),
                 };
-                let reply = ToGame { msg: Some(reply) };
-                game_ipc::write_message(&mut *answers.lock().unwrap(), &reply).unwrap();
+                for reply in replies {
+                    let reply = ToGame { msg: Some(reply) };
+                    game_ipc::write_message(&mut *answers.lock().unwrap(), &reply).unwrap();
+                }
             }
         });
         // Signed out when the test says so.
@@ -308,6 +331,7 @@ fn game_sees_the_account_through_the_interfaces() {
         pipe,
         &userdata.join(format!("{}/10/remote", STEAMID as u32)),
     );
+    auth_tickets(steam_user, pipe);
 
     // The same version gives the same object.
     assert_eq!(interface(c"SteamFriends017"), friends);
@@ -326,6 +350,85 @@ fn game_sees_the_account_through_the_interfaces() {
     assert!(call!(client, 23, fn() -> bool));
     drop(go);
     server.join().unwrap();
+}
+
+/// Another player's session ticket for `appid`, good for years.
+fn peer_ticket(steamid: u64, appid: u32) -> Vec<u8> {
+    let mut t = vec![0u8; 56 + 40 + 128];
+    t[0..4].copy_from_slice(&20u32.to_le_bytes());
+    t[12..20].copy_from_slice(&steamid.to_le_bytes());
+    t[24..28].copy_from_slice(&24u32.to_le_bytes());
+    t[52..56].copy_from_slice(&(40u32 + 128).to_le_bytes());
+    t[56..60].copy_from_slice(&40u32.to_le_bytes());
+    t[64..72].copy_from_slice(&steamid.to_le_bytes());
+    t[72..76].copy_from_slice(&appid.to_le_bytes());
+    t[92..96].copy_from_slice(&u32::MAX.to_le_bytes());
+    t
+}
+
+/// Auth session tickets through SteamUser023: GetAuthSessionTicket 13,
+/// GetAuthTicketForWebApi 14, BeginAuthSession 15, EndAuthSession 16, CancelAuthTicket 17.
+fn auth_tickets(steam_user: *mut c_void, pipe: i32) {
+    let mut buf = [0u8; 1024];
+    let mut size = 0u32;
+    let get = |buf: &mut [u8], size: &mut u32, max: i32| {
+        call!(
+            steam_user,
+            13,
+            fn(*mut u8, i32, *mut u32, *const c_void) -> u32,
+            buf.as_mut_ptr(),
+            max,
+            size,
+            std::ptr::null()
+        )
+    };
+    let handle = get(&mut buf, &mut size, 1024);
+    assert_ne!(handle, 0);
+    assert_eq!(size, 240);
+    assert!(buf[..240].iter().all(|&b| b == 0xAB));
+    let (id, data) = next_callback_data(pipe).unwrap();
+    assert_eq!(id, 163, "GetAuthSessionTicketResponse_t");
+    assert_eq!(&data[0..4], &handle.to_le_bytes());
+    assert_eq!(&data[4..8], &RESULT_OK.to_le_bytes());
+    // Too small a buffer gets no ticket, and the game hears nothing of it.
+    assert_eq!(get(&mut buf, &mut size, 100), 0);
+    assert_eq!(size, 0);
+    call!(steam_user, 17, fn(u32) -> (), handle);
+
+    let web = call!(steam_user, 14, fn(*const c_char) -> u32, c"MyService".as_ptr());
+    assert_ne!(web, 0);
+    let (id, data) = next_callback_data(pipe).unwrap();
+    assert_eq!(id, 168, "GetTicketForWebApiResponse_t");
+    assert_eq!(data.len(), 12 + 2560);
+    assert_eq!(&data[0..4], &web.to_le_bytes());
+    assert_eq!(&data[4..8], &RESULT_OK.to_le_bytes());
+    assert_eq!(&data[8..12], &240i32.to_le_bytes());
+
+    let peer = 76561197960287931u64;
+    let begin = |ticket: &[u8], steamid: u64| {
+        call!(
+            steam_user,
+            15,
+            fn(*const u8, i32, u64) -> i32,
+            ticket.as_ptr(),
+            ticket.len() as i32,
+            steamid
+        )
+    };
+    assert_eq!(begin(&peer_ticket(peer, 20), peer), 4, "another game's ticket");
+    assert_eq!(begin(&peer_ticket(peer, 10), STEAMID), 1, "someone else's ticket");
+    assert_eq!(begin(&peer_ticket(peer, 10), peer), 0);
+    assert_eq!(begin(&peer_ticket(peer, 10), peer), 2, "already checking them");
+    let (id, data) = next_callback_data(pipe).unwrap();
+    assert_eq!(id, 143, "ValidateAuthTicketResponse_t");
+    assert_eq!(data.len(), 20);
+    assert_eq!(&data[0..8], &peer.to_le_bytes());
+    assert_eq!(&data[8..12], &0i32.to_le_bytes());
+    assert_eq!(&data[12..20], &peer.to_le_bytes());
+    call!(steam_user, 16, fn(u64) -> (), peer);
+    assert_eq!(begin(&peer_ticket(peer, 10), peer), 0, "a new session after the end");
+    assert_eq!(next_callback(pipe), Some(143));
+    call!(steam_user, 16, fn(u64) -> (), peer);
 }
 
 /// What the fake rusty-vapor says the game's stats are.
