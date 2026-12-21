@@ -6,9 +6,9 @@
 //! game's ownership ticket if there is one. A shim that
 //! connects with a known token gets a [`Session`] for that game, built from
 //! the [`Account`] the client keeps up to date, and then a [`Logon`] message
-//! whenever the sign-in state changes. Requests for stats and auth tickets go
-//! to Steam through the account's connection; [`Ipc::auth_tickets`] keeps the
-//! tickets in use. See the `game-ipc` crate for the messages.
+//! whenever the sign-in state changes. Requests for stats, auth tickets and
+//! leaderboards go to Steam through the account's connection;
+//! [`Ipc::auth_tickets`] keeps the tickets in use. See the `game-ipc` crate for the messages.
 
 use std::collections::HashMap;
 use std::io;
@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use game_ipc::{
-    AuthSessionValidated, AuthTicket, AuthTicketConfirmed, Dlc, FromGame, InstalledApp, Logon, RESULT_FAIL,
-    RESULT_NO_CONNECTION, RESULT_OK, Session, Stats, StatsStored, ToGame, from_game, to_game,
+    AuthSessionValidated, AuthTicket, AuthTicketConfirmed, Dlc, FromGame, InstalledApp, LeaderboardEntries,
+    LeaderboardFound, Logon, RESULT_FAIL, RESULT_NO_CONNECTION, RESULT_OK, ScoreUploaded, Session, Stats, StatsStored,
+    ToGame, from_game, to_game,
 };
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -28,7 +29,7 @@ use tokio::sync::{mpsc, watch};
 use crate::auth_tickets::{AuthTickets, GameId};
 use crate::games::Account;
 use crate::library::AppKind;
-use crate::stats;
+use crate::{leaderboards, stats};
 
 /// A shim gets this long to say who it is.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -421,6 +422,96 @@ async fn answer(
             auth.end(conn.as_ref(), game.auth_id, end.steamid);
             return None;
         }
+        from_game::Msg::FindLeaderboard(req) => {
+            let call = req.call;
+            let failed = move |eresult| {
+                to_game::Msg::LeaderboardFound(LeaderboardFound {
+                    call,
+                    eresult,
+                    ..LeaderboardFound::default()
+                })
+            };
+            let Some(conn) = conn else {
+                return Some(failed(RESULT_NO_CONNECTION));
+            };
+            spawn_answer(game, async move {
+                match leaderboards::find(&conn, appid, &req).await {
+                    Ok(found) => {
+                        tracing::info!(appid, eresult = found.eresult, id = found.id, "leaderboard");
+                        to_game::Msg::LeaderboardFound(found)
+                    }
+                    Err(err) => {
+                        tracing::warn!(appid, %err, "could not find the leaderboard");
+                        failed(FAIL)
+                    }
+                }
+            });
+            return None;
+        }
+        from_game::Msg::UploadScore(req) => {
+            let call = req.call;
+            let failed = move |eresult| {
+                to_game::Msg::ScoreUploaded(ScoreUploaded {
+                    call,
+                    eresult,
+                    ..ScoreUploaded::default()
+                })
+            };
+            let Some(conn) = conn else {
+                return Some(failed(RESULT_NO_CONNECTION));
+            };
+            spawn_answer(game, async move {
+                match leaderboards::upload(&conn, appid, &req).await {
+                    Ok(uploaded) => {
+                        tracing::info!(
+                            appid,
+                            leaderboard = req.leaderboard,
+                            eresult = uploaded.eresult,
+                            changed = uploaded.score_changed,
+                            "uploaded a leaderboard score"
+                        );
+                        to_game::Msg::ScoreUploaded(uploaded)
+                    }
+                    Err(err) => {
+                        tracing::warn!(appid, %err, "could not upload the leaderboard score");
+                        failed(FAIL)
+                    }
+                }
+            });
+            return None;
+        }
+        from_game::Msg::DownloadEntries(req) => {
+            let call = req.call;
+            let failed = move |eresult| {
+                to_game::Msg::LeaderboardEntries(LeaderboardEntries {
+                    call,
+                    eresult,
+                    ..LeaderboardEntries::default()
+                })
+            };
+            let Some(conn) = conn else {
+                return Some(failed(RESULT_NO_CONNECTION));
+            };
+            spawn_answer(game, async move {
+                match leaderboards::entries(&conn, appid, &req).await {
+                    Ok(got) => {
+                        tracing::debug!(
+                            appid,
+                            leaderboard = req.leaderboard,
+                            eresult = got.eresult,
+                            entries = got.entries.len(),
+                            "leaderboard entries"
+                        );
+                        to_game::Msg::LeaderboardEntries(got)
+                    }
+                    Err(err) => {
+                        tracing::warn!(appid, %err, "could not download leaderboard entries");
+                        failed(FAIL)
+                    }
+                }
+            });
+            return None;
+        }
         from_game::Msg::RequestStats(_) => {
             let stats = match conn {
                 None => Stats {
@@ -500,6 +591,17 @@ async fn answer(
             to_game::Msg::StatsStored(stored)
         }
     })
+}
+
+/// Sends the game what `answer` comes to, without holding up its other
+/// requests: leaderboard downloads can take a while, and games ask for
+/// several at once.
+fn spawn_answer(game: &Game, answer: impl Future<Output = to_game::Msg> + Send + 'static) {
+    let notes = game.notes.clone();
+    tokio::spawn(async move {
+        // The game may have gone meanwhile.
+        let _ = notes.send(answer.await);
+    });
 }
 
 async fn read<M: Message + Default>(r: &mut (impl AsyncRead + Unpin)) -> io::Result<M> {
@@ -706,6 +808,61 @@ mod tests {
                 response: RESPONSE_TICKET_INVALID,
                 owner_steamid: 0,
             }))
+        );
+    }
+
+    #[tokio::test]
+    async fn leaderboards_need_a_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ipc = Ipc::start(tmp.path().join("ipc.sock"), tmp.path().join("userdata")).unwrap();
+        let token = ipc.register(10, None);
+        let path = ipc.path().to_path_buf();
+        let replies = tokio::task::spawn_blocking(move || {
+            let mut stream = connect(&path, &token);
+            let _session: ToGame = game_ipc::read_message(&mut stream).unwrap();
+            let mut ask = |msg| {
+                game_ipc::write_message(&mut stream, &FromGame { msg: Some(msg) }).unwrap();
+                game_ipc::read_message::<ToGame>(&mut stream).unwrap().msg
+            };
+            [
+                ask(from_game::Msg::FindLeaderboard(game_ipc::FindLeaderboard {
+                    call: 1,
+                    name: "Fastest".into(),
+                    ..Default::default()
+                })),
+                ask(from_game::Msg::UploadScore(game_ipc::UploadScore {
+                    call: 2,
+                    leaderboard: 42,
+                    ..Default::default()
+                })),
+                ask(from_game::Msg::DownloadEntries(game_ipc::DownloadEntries {
+                    call: 3,
+                    leaderboard: 42,
+                    ..Default::default()
+                })),
+            ]
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            replies,
+            [
+                Some(to_game::Msg::LeaderboardFound(LeaderboardFound {
+                    call: 1,
+                    eresult: RESULT_NO_CONNECTION,
+                    ..Default::default()
+                })),
+                Some(to_game::Msg::ScoreUploaded(ScoreUploaded {
+                    call: 2,
+                    eresult: RESULT_NO_CONNECTION,
+                    ..Default::default()
+                })),
+                Some(to_game::Msg::LeaderboardEntries(LeaderboardEntries {
+                    call: 3,
+                    eresult: RESULT_NO_CONNECTION,
+                    ..Default::default()
+                })),
+            ]
         );
     }
 

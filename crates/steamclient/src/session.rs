@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use game_ipc::{FromGame, Hello, ToGame, from_game, to_game};
 
-use crate::{auth, callbacks, stats};
+use crate::{auth, callbacks, leaderboards, stats};
 
 /// How long to wait for rusty-vapor to answer. Games call `SteamAPI_Init` on
 /// their main thread, so not long.
@@ -175,12 +175,22 @@ fn read_updates(session: &Session, mut stream: UnixStream) {
             Ok(ToGame {
                 msg: Some(to_game::Msg::AuthSessionValidated(validated)),
             }) => auth::validated(validated),
+            Ok(ToGame {
+                msg: Some(to_game::Msg::LeaderboardFound(found)),
+            }) => leaderboards::found(found),
+            Ok(ToGame {
+                msg: Some(to_game::Msg::ScoreUploaded(uploaded)),
+            }) => leaderboards::uploaded(uploaded),
+            Ok(ToGame {
+                msg: Some(to_game::Msg::LeaderboardEntries(entries)),
+            }) => leaderboards::downloaded(entries),
             Ok(_) => {}
             Err(err) => {
                 if err.kind() != io::ErrorKind::UnexpectedEof {
                     log!("lost rusty-vapor: {err}");
                 }
                 session.set_logged_on(false);
+                leaderboards::lost();
                 return;
             }
         }

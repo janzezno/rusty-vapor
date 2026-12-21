@@ -10,6 +10,10 @@
 //! do too: [`GetAuthTicket`] is answered by [`AuthTicket`] and later
 //! [`AuthTicketConfirmed`], and [`BeginAuthSession`] by
 //! [`AuthSessionValidated`]. [`session_ticket`] reads such a ticket on both ends.
+//! Leaderboard requests ([`FindLeaderboard`], [`UploadScore`],
+//! [`DownloadEntries`]) carry the game's call handle, and their answers
+//! ([`LeaderboardFound`], [`ScoreUploaded`], [`LeaderboardEntries`]) carry it
+//! back, in whatever order Steam answers.
 //!
 //! Each message is a protobuf, preceded by its length as a little-endian
 //! `u32`. This crate only uses `std` and `prost`, so the shim stays small.
@@ -30,7 +34,7 @@ pub const MAX_FRAME: usize = 16 << 20;
 /// From the game to rusty-vapor.
 #[derive(Clone, PartialEq, Message)]
 pub struct FromGame {
-    #[prost(oneof = "from_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[prost(oneof = "from_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
     pub msg: Option<from_game::Msg>,
 }
 
@@ -53,13 +57,19 @@ pub mod from_game {
         BeginAuthSession(super::BeginAuthSession),
         #[prost(message, tag = "7")]
         EndAuthSession(super::EndAuthSession),
+        #[prost(message, tag = "8")]
+        FindLeaderboard(super::FindLeaderboard),
+        #[prost(message, tag = "9")]
+        UploadScore(super::UploadScore),
+        #[prost(message, tag = "10")]
+        DownloadEntries(super::DownloadEntries),
     }
 }
 
 /// From rusty-vapor to the game.
 #[derive(Clone, PartialEq, Message)]
 pub struct ToGame {
-    #[prost(oneof = "to_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[prost(oneof = "to_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
     pub msg: Option<to_game::Msg>,
 }
 
@@ -82,6 +92,12 @@ pub mod to_game {
         AuthTicketConfirmed(super::AuthTicketConfirmed),
         #[prost(message, tag = "7")]
         AuthSessionValidated(super::AuthSessionValidated),
+        #[prost(message, tag = "8")]
+        LeaderboardFound(super::LeaderboardFound),
+        #[prost(message, tag = "9")]
+        ScoreUploaded(super::ScoreUploaded),
+        #[prost(message, tag = "10")]
+        LeaderboardEntries(super::LeaderboardEntries),
     }
 }
 
@@ -367,6 +383,141 @@ pub struct AuthSessionValidated {
     /// from [`AuthSessionValidated::steamid`] for a borrowed game; 0 if Steam didn't say.
     #[prost(fixed64, tag = "3")]
     pub owner_steamid: u64,
+}
+
+/// Asks Steam for one of the game's leaderboards by name. Answered by
+/// [`LeaderboardFound`].
+#[derive(Clone, PartialEq, Message)]
+pub struct FindLeaderboard {
+    /// The game's `SteamAPICall_t`, which the answer carries back.
+    #[prost(fixed64, tag = "1")]
+    pub call: u64,
+    #[prost(string, tag = "2")]
+    pub name: String,
+    /// Create the leaderboard if the game has none of that name, with
+    /// [`FindLeaderboard::sort_method`] and [`FindLeaderboard::display_type`].
+    #[prost(bool, tag = "3")]
+    pub create: bool,
+    /// Steamworks' `ELeaderboardSortMethod`.
+    #[prost(int32, tag = "4")]
+    pub sort_method: i32,
+    /// Steamworks' `ELeaderboardDisplayType`.
+    #[prost(int32, tag = "5")]
+    pub display_type: i32,
+}
+
+/// The answer to [`FindLeaderboard`].
+#[derive(Clone, PartialEq, Message)]
+pub struct LeaderboardFound {
+    #[prost(fixed64, tag = "1")]
+    pub call: u64,
+    /// Steam's `EResult`; the rest is empty unless it is [`RESULT_OK`].
+    #[prost(int32, tag = "2")]
+    pub eresult: i32,
+    /// Steam's id for the leaderboard, never 0 when found.
+    #[prost(int32, tag = "3")]
+    pub id: i32,
+    #[prost(string, tag = "4")]
+    pub name: String,
+    #[prost(int32, tag = "5")]
+    pub entry_count: i32,
+    #[prost(int32, tag = "6")]
+    pub sort_method: i32,
+    #[prost(int32, tag = "7")]
+    pub display_type: i32,
+}
+
+/// Sends the player's score to a leaderboard. Answered by [`ScoreUploaded`].
+#[derive(Clone, PartialEq, Message)]
+pub struct UploadScore {
+    #[prost(fixed64, tag = "1")]
+    pub call: u64,
+    /// From [`LeaderboardFound::id`].
+    #[prost(int32, tag = "2")]
+    pub leaderboard: i32,
+    /// Steamworks' `ELeaderboardUploadScoreMethod`: 1 keeps the better
+    /// score, 2 always replaces it.
+    #[prost(int32, tag = "3")]
+    pub method: i32,
+    #[prost(int32, tag = "4")]
+    pub score: i32,
+    /// Numbers the game keeps with the score, at most 64.
+    #[prost(int32, repeated, tag = "5")]
+    pub details: Vec<i32>,
+}
+
+/// The answer to [`UploadScore`].
+#[derive(Clone, PartialEq, Message)]
+pub struct ScoreUploaded {
+    #[prost(fixed64, tag = "1")]
+    pub call: u64,
+    /// Steam's `EResult`.
+    #[prost(int32, tag = "2")]
+    pub eresult: i32,
+    /// Whether the leaderboard now holds the uploaded score.
+    #[prost(bool, tag = "3")]
+    pub score_changed: bool,
+    /// The player's rank, 1 for the top, before and after; 0 if unranked.
+    #[prost(int32, tag = "4")]
+    pub rank_previous: i32,
+    #[prost(int32, tag = "5")]
+    pub rank_new: i32,
+    /// How many entries the leaderboard has now.
+    #[prost(int32, tag = "6")]
+    pub entry_count: i32,
+}
+
+/// Asks for some of a leaderboard's entries. Answered by [`LeaderboardEntries`].
+#[derive(Clone, PartialEq, Message)]
+pub struct DownloadEntries {
+    #[prost(fixed64, tag = "1")]
+    pub call: u64,
+    #[prost(int32, tag = "2")]
+    pub leaderboard: i32,
+    /// Steamworks' `ELeaderboardDataRequest`: 0 global ranks, 1 around the
+    /// player, 2 friends, 3 the players in [`DownloadEntries::steamids`].
+    #[prost(int32, tag = "3")]
+    pub request: i32,
+    /// For 0, ranks from 1 for the top, both ends included; for 1, offsets
+    /// from the player's rank. Unused otherwise.
+    #[prost(int32, tag = "4")]
+    pub start: i32,
+    #[prost(int32, tag = "5")]
+    pub end: i32,
+    #[prost(fixed64, repeated, tag = "6")]
+    pub steamids: Vec<u64>,
+}
+
+/// The answer to [`DownloadEntries`].
+#[derive(Clone, PartialEq, Message)]
+pub struct LeaderboardEntries {
+    #[prost(fixed64, tag = "1")]
+    pub call: u64,
+    /// Steam's `EResult`; no entries unless it is [`RESULT_OK`].
+    #[prost(int32, tag = "2")]
+    pub eresult: i32,
+    #[prost(message, repeated, tag = "3")]
+    pub entries: Vec<LeaderboardEntry>,
+    /// How many entries the leaderboard has in all.
+    #[prost(int32, tag = "4")]
+    pub entry_count: i32,
+}
+
+/// One player's place on a leaderboard.
+#[derive(Clone, PartialEq, Message)]
+pub struct LeaderboardEntry {
+    #[prost(fixed64, tag = "1")]
+    pub steamid: u64,
+    /// 1 for the top.
+    #[prost(int32, tag = "2")]
+    pub rank: i32,
+    #[prost(int32, tag = "3")]
+    pub score: i32,
+    #[prost(int32, repeated, tag = "4")]
+    pub details: Vec<i32>,
+    /// The Workshop file attached to the entry; `u64::MAX` if none.
+    #[prost(fixed64, tag = "5")]
+    pub ugc: u64,
 }
 
 /// `msg` with its length in front, ready to write.

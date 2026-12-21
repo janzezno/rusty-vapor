@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex};
 
 use game_ipc::{
-    Achievement, AuthSessionValidated, AuthTicket, AuthTicketConfirmed, Dlc, FromGame, InstalledApp, Logon, RESULT_OK,
-    Session, Stat, StatKind, StatValue, Stats, StatsStored, ToGame, from_game, to_game,
+    Achievement, AuthSessionValidated, AuthTicket, AuthTicketConfirmed, Dlc, FromGame, InstalledApp,
+    LeaderboardEntries, LeaderboardEntry, LeaderboardFound, Logon, RESULT_OK, ScoreUploaded, Session, Stat, StatKind,
+    StatValue, Stats, StatsStored, ToGame, from_game, to_game,
 };
 
 use crate::callbacks::CallbackMsg;
@@ -158,6 +159,24 @@ fn game_sees_the_account_through_the_interfaces() {
                         })]
                     }
                     from_game::Msg::CancelAuthTicket(_) | from_game::Msg::EndAuthSession(_) => vec![],
+                    from_game::Msg::FindLeaderboard(find) => vec![to_game::Msg::LeaderboardFound(found(find))],
+                    from_game::Msg::UploadScore(upload) => {
+                        assert_eq!(
+                            (upload.leaderboard, upload.method, upload.details.as_slice()),
+                            (42, 1, &[7, 8][..])
+                        );
+                        vec![to_game::Msg::ScoreUploaded(ScoreUploaded {
+                            call: upload.call,
+                            eresult: RESULT_OK,
+                            score_changed: true,
+                            rank_previous: 0,
+                            rank_new: 2,
+                            entry_count: 4,
+                        })]
+                    }
+                    from_game::Msg::DownloadEntries(download) => {
+                        vec![to_game::Msg::LeaderboardEntries(entries(download))]
+                    }
                     from_game::Msg::Hello(_) => panic!("a second hello"),
                 };
                 for reply in replies {
@@ -325,6 +344,7 @@ fn game_sees_the_account_through_the_interfaces() {
     assert_eq!(ticket_data(10, 100, at, ticket.as_mut_ptr()), 0, "too small a buffer");
 
     user_stats(client, user, pipe, &stored);
+    leaderboards(pipe);
     remote_storage(
         client,
         user,
@@ -344,6 +364,11 @@ fn game_sees_the_account_through_the_interfaces() {
     go.send(()).unwrap();
     assert_eq!(next_callback(pipe), Some(103));
     assert!(!call!(steam_user, 1, fn() -> bool));
+    // Offline, a leaderboard call fails at once.
+    let stats = interface(c"STEAMUSERSTATS_INTERFACE_VERSION012");
+    let call = call!(stats, 23, fn(*const c_char) -> u64, c"Fastest".as_ptr());
+    let result = call_result(pipe, call, 1104, 12);
+    assert_eq!(result[8], 0, "not found");
 
     assert!(!call!(client, 23, fn() -> bool), "a pipe is still open");
     assert!(call!(client, 1, fn(i32) -> bool, pipe));
@@ -754,4 +779,166 @@ fn remote_storage(client: *mut c_void, user: i32, pipe: i32, folder: &std::path:
     ));
     assert_eq!((total[1], available[1]), (-1, -1), "wrote past an int32");
     assert_eq!(total[0] - available[0], save.len() as i32 + 8);
+}
+
+/// The fake rusty-vapor's answer to a find: only "Fastest" exists.
+fn found(find: game_ipc::FindLeaderboard) -> LeaderboardFound {
+    if find.name != "Fastest" {
+        return LeaderboardFound {
+            call: find.call,
+            eresult: 9,
+            ..LeaderboardFound::default()
+        };
+    }
+    LeaderboardFound {
+        call: find.call,
+        eresult: RESULT_OK,
+        id: 42,
+        name: find.name,
+        entry_count: 3,
+        sort_method: 1,
+        display_type: 3,
+    }
+}
+
+/// The fake rusty-vapor's answer to a download: the players asked for, or
+/// two from the top.
+fn entries(download: game_ipc::DownloadEntries) -> LeaderboardEntries {
+    let entry = |steamid, rank| LeaderboardEntry {
+        steamid,
+        rank,
+        score: 1000 - rank,
+        details: vec![rank, rank * 10, rank * 100],
+        ugc: u64::MAX,
+    };
+    let entries = match download.request {
+        3 => download.steamids.iter().map(|&id| entry(id, 3)).collect(),
+        _ => vec![entry(STEAMID + 1, 1), entry(STEAMID, 2)],
+    };
+    LeaderboardEntries {
+        call: download.call,
+        eresult: RESULT_OK,
+        entries,
+        entry_count: 4,
+    }
+}
+
+/// Waits for `SteamAPICallCompleted_t` for `call`, then takes its result,
+/// `size` bytes of callback `id`.
+fn call_result(pipe: i32, call: u64, id: i32, size: usize) -> Vec<u8> {
+    assert_ne!(call, 0);
+    let (done, data) = next_callback_data(pipe).unwrap();
+    assert_eq!(done, 703, "SteamAPICallCompleted_t");
+    assert_eq!(&data[0..8], &call.to_le_bytes());
+    assert_eq!(&data[8..12], &id.to_le_bytes());
+    assert_eq!(&data[12..16], &(size as u32).to_le_bytes());
+    let (mut result, mut failed) = (vec![0u8; size], true);
+    // SAFETY: `size` writable bytes and a bool.
+    assert!(unsafe { Steam_GetAPICallResult(pipe, call, result.as_mut_ptr().cast(), size as i32, id, &mut failed) });
+    assert!(!failed);
+    result
+}
+
+/// Leaderboards in STEAMUSERSTATS_INTERFACE_VERSION012, against the fake's
+/// [`found`] and [`entries`].
+fn leaderboards(pipe: i32) {
+    let stats = interface(c"STEAMUSERSTATS_INTERFACE_VERSION012");
+    let int = |b: &[u8], at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let long = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+
+    // FindLeaderboard 23, FindOrCreateLeaderboard 22.
+    let call = call!(stats, 23, fn(*const c_char) -> u64, c"Slowest".as_ptr());
+    let result = call_result(pipe, call, 1104, 12);
+    assert_eq!((long(&result, 0), result[8]), (0, 0), "no such leaderboard");
+    let call = call!(stats, 22, fn(*const c_char, i32, i32) -> u64, c"Fastest".as_ptr(), 1, 3);
+    let result = call_result(pipe, call, 1104, 12);
+    assert_eq!((long(&result, 0), result[8]), (42, 1));
+    let board = 42u64;
+
+    // GetLeaderboardName 24, GetLeaderboardEntryCount 25, GetLeaderboardSortMethod 26,
+    // GetLeaderboardDisplayType 27.
+    assert_eq!(string(call!(stats, 24, fn(u64) -> *const c_char, board)), "Fastest");
+    assert_eq!(string(call!(stats, 24, fn(u64) -> *const c_char, 7)), "");
+    assert_eq!(call!(stats, 25, fn(u64) -> i32, board), 3);
+    assert_eq!(call!(stats, 26, fn(u64) -> i32, board), 1);
+    assert_eq!(call!(stats, 27, fn(u64) -> i32, board), 3);
+
+    // UploadLeaderboardScore 31.
+    let details = [7i32, 8];
+    let call = call!(
+        stats,
+        31,
+        fn(u64, i32, i32, *const i32, i32) -> u64,
+        board,
+        1,
+        555,
+        details.as_ptr(),
+        2
+    );
+    let result = call_result(pipe, call, 1106, 28);
+    assert_eq!((result[0], long(&result, 4), int(&result, 12)), (1, board, 555));
+    assert_eq!((result[16], int(&result, 20), int(&result, 24)), (1, 2, 0));
+    assert_eq!(call!(stats, 25, fn(u64) -> i32, board), 4, "the new count");
+    assert_eq!(
+        call!(
+            stats,
+            31,
+            fn(u64, i32, i32, *const i32, i32) -> u64,
+            board,
+            1,
+            1,
+            details.as_ptr(),
+            65
+        ),
+        0,
+        "too many details"
+    );
+
+    // DownloadLeaderboardEntries 28, GetDownloadedLeaderboardEntry 30.
+    let call = call!(stats, 28, fn(u64, i32, i32, i32) -> u64, board, 0, 1, 10);
+    let result = call_result(pipe, call, 1105, 20);
+    assert_eq!((long(&result, 0), int(&result, 16)), (board, 2));
+    let entries = long(&result, 8);
+    assert_ne!(entries, 0);
+    let (mut entry, mut details) = ([0u8; 28], [0i32; 2]);
+    assert!(call!(
+        stats,
+        30,
+        fn(u64, i32, *mut u8, *mut i32, i32) -> bool,
+        entries,
+        1,
+        entry.as_mut_ptr(),
+        details.as_mut_ptr(),
+        2
+    ));
+    assert_eq!((long(&entry, 0), int(&entry, 8), int(&entry, 12)), (STEAMID, 2, 998));
+    assert_eq!(int(&entry, 16), 3, "all the details there are");
+    assert_eq!(details, [2, 20], "as many as there's room for");
+    assert!(!call!(
+        stats,
+        30,
+        fn(u64, i32, *mut u8, *mut i32, i32) -> bool,
+        entries,
+        2,
+        entry.as_mut_ptr(),
+        details.as_mut_ptr(),
+        2
+    ));
+
+    // DownloadLeaderboardEntriesForUsers 29.
+    let users = [STEAMID + 5];
+    let call = call!(stats, 29, fn(u64, *const u64, i32) -> u64, board, users.as_ptr(), 1);
+    let result = call_result(pipe, call, 1105, 20);
+    assert_eq!(int(&result, 16), 1);
+    assert!(call!(
+        stats,
+        30,
+        fn(u64, i32, *mut u8, *mut i32, i32) -> bool,
+        long(&result, 8),
+        0,
+        entry.as_mut_ptr(),
+        std::ptr::null_mut(),
+        0
+    ));
+    assert_eq!(long(&entry, 0), STEAMID + 5);
 }
