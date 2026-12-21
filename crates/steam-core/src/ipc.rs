@@ -8,7 +8,8 @@
 //! the [`Account`] the client keeps up to date, and then a [`Logon`] message
 //! whenever the sign-in state changes. Requests for stats, auth tickets and
 //! leaderboards go to Steam through the account's connection;
-//! [`Ipc::auth_tickets`] keeps the tickets in use. See the `game-ipc` crate for the messages.
+//! [`Ipc::auth_tickets`] keeps the tickets in use, and [`Ipc::personas`] the
+//! names of other players games asked about. See the `game-ipc` crate for the messages.
 
 use std::collections::HashMap;
 use std::io;
@@ -18,8 +19,8 @@ use std::time::Duration;
 
 use game_ipc::{
     AuthSessionValidated, AuthTicket, AuthTicketConfirmed, Dlc, FromGame, InstalledApp, LeaderboardEntries,
-    LeaderboardFound, Logon, RESULT_FAIL, RESULT_NO_CONNECTION, RESULT_OK, ScoreUploaded, Session, Stats, StatsStored,
-    ToGame, from_game, to_game,
+    LeaderboardFound, Logon, Personas, RESULT_FAIL, RESULT_NO_CONNECTION, RESULT_OK, ScoreUploaded, Session, Stats,
+    StatsStored, ToGame, from_game, to_game,
 };
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -29,6 +30,7 @@ use tokio::sync::{mpsc, watch};
 use crate::auth_tickets::{AuthTickets, GameId};
 use crate::games::Account;
 use crate::library::AppKind;
+use crate::personas::PersonaNames;
 use crate::{leaderboards, stats};
 
 /// A shim gets this long to say who it is.
@@ -45,6 +47,12 @@ const OWNERSHIP_TIMEOUT: Duration = Duration::from_secs(5);
 /// `EAuthSessionResponse::AuthTicketInvalid`, for a ticket rusty-vapor
 /// couldn't read or couldn't send to Steam.
 const RESPONSE_TICKET_INVALID: i32 = 8;
+/// How long a game's `RequestUserInformation` waits for Steam to name the
+/// player. The game waits for a callback, so this only bounds the work.
+const NAME_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a leaderboard download waits for the names of the players in
+/// it. Games often read the names once, as soon as the entries are in.
+const ENTRY_NAMES_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What a game start's token stands for.
 #[derive(Clone)]
@@ -68,6 +76,7 @@ struct Inner {
     tokens: Mutex<HashMap<String, Grant>>,
     account: watch::Sender<Account>,
     auth: AuthTickets,
+    personas: Arc<PersonaNames>,
 }
 
 impl Ipc {
@@ -96,6 +105,7 @@ impl Ipc {
             tokens: Mutex::default(),
             account: watch::Sender::new(Account::default()),
             auth: AuthTickets::default(),
+            personas: Arc::default(),
         });
         tokio::spawn(accept(listener, inner.clone()));
         tracing::info!(path = %inner.path.display(), "listening for games");
@@ -134,6 +144,12 @@ impl Ipc {
     /// messages about them, and tells it about each new connection.
     pub fn auth_tickets(&self) -> &AuthTickets {
         &self.inner.auth
+    }
+
+    /// Other players' names games asked for. The client hands it Steam's
+    /// persona states.
+    pub fn personas(&self) -> &PersonaNames {
+        &self.inner.personas
     }
 }
 
@@ -290,7 +306,7 @@ async fn serve(stream: UnixStream, inner: &Inner) -> io::Result<()> {
                         let account = account.borrow();
                         account.conn.clone().filter(|_| account.logged_on)
                     };
-                    if let Some(reply) = answer(&mut game, msg, conn, &inner.auth).await {
+                    if let Some(reply) = answer(&mut game, msg, conn, &inner.auth, &inner.personas).await {
                         write(&mut writer, &reply).await?;
                     }
                 }
@@ -348,6 +364,7 @@ async fn answer(
     msg: from_game::Msg,
     conn: Option<steam_net::Connection>,
     auth: &AuthTickets,
+    personas: &Arc<PersonaNames>,
 ) -> Option<to_game::Msg> {
     const FAIL: i32 = RESULT_FAIL;
     let appid = game.appid;
@@ -492,9 +509,16 @@ async fn answer(
             let Some(conn) = conn else {
                 return Some(failed(RESULT_NO_CONNECTION));
             };
+            let (personas, notes) = (personas.clone(), game.notes.clone());
             spawn_answer(game, async move {
                 match leaderboards::entries(&conn, appid, &req).await {
                     Ok(got) => {
+                        // Sent first, so the names are there when the game reads the entries.
+                        let ids: Vec<u64> = got.entries.iter().map(|e| e.steamid).collect();
+                        let named = personas.names(&conn, &ids, ENTRY_NAMES_TIMEOUT).await;
+                        if !named.is_empty() {
+                            let _ = notes.send(to_game::Msg::Personas(Personas { personas: named }));
+                        }
                         tracing::debug!(
                             appid,
                             leaderboard = req.leaderboard,
@@ -509,6 +533,16 @@ async fn answer(
                         failed(FAIL)
                     }
                 }
+            });
+            return None;
+        }
+        from_game::Msg::RequestPersonas(req) => {
+            // Offline, the shim doesn't ask.
+            let conn = conn?;
+            let personas = personas.clone();
+            spawn_answer(game, async move {
+                let named = personas.names(&conn, &req.steamids, NAME_TIMEOUT).await;
+                to_game::Msg::Personas(Personas { personas: named })
             });
             return None;
         }

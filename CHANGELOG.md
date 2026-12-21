@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and show the top scores, the ones around yours, your friends' or chosen
   players'. Offline, a game hears at once that the leaderboard can't be
   reached instead of waiting.
+- Games started from rusty-vapor can show other players' names while
+  you're signed in, such as everyone on a leaderboard, not only yours.
 
 ## [0.2.1] - 2026-12-13
 

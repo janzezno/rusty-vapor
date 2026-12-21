@@ -1,14 +1,76 @@
-//! `ISteamFriends`: the player's own name and state. No friends list yet.
+//! `ISteamFriends`: the player's own name and state, and other players'
+//! names. No friends list yet.
+//!
+//! Other players' names come from rusty-vapor: when a game asks with
+//! `RequestUserInformation`, and for the players in a leaderboard download.
+//! Each new name is announced with `PersonaStateChange_t`.
 
-use std::ffi::{c_char, c_void};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{CString, c_char, c_void};
+use std::sync::{Mutex, MutexGuard};
 
+use game_ipc::{Persona, RequestPersonas, from_game};
+
+use crate::callbacks;
 use crate::interfaces::{Code, Slot, Version, empty_str};
 use crate::session;
+
+/// `PersonaStateChange_t`: the player (`u64`) and what changed (`i32`).
+pub const PERSONA_STATE_CHANGE: i32 = 304;
+/// `EPersonaChange::k_EPersonaChangeName`.
+const CHANGE_NAME: i32 = 1;
+
+struct Names {
+    /// Never replaced or removed: games keep the pointers
+    /// `GetFriendPersonaName` gives. A name changed later stays as first heard.
+    known: BTreeMap<u64, CString>,
+    /// Asked about, no name yet.
+    asked: BTreeSet<u64>,
+}
+
+static NAMES: Mutex<Names> = Mutex::new(Names {
+    known: BTreeMap::new(),
+    asked: BTreeSet::new(),
+});
+
+fn names() -> MutexGuard<'static, Names> {
+    // Every change is a single insert or remove, so a poisoned lock is fine.
+    NAMES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Names from rusty-vapor. Announces those that are new.
+pub fn learned(personas: Vec<Persona>) {
+    let mut new = Vec::new();
+    {
+        let mut names = names();
+        for Persona { steamid, mut name } in personas {
+            names.asked.remove(&steamid);
+            if steamid == 0 || names.known.contains_key(&steamid) {
+                continue;
+            }
+            name.retain(|c| c != '\0');
+            names.known.insert(steamid, CString::new(name).unwrap_or_default());
+            new.push(steamid);
+        }
+    }
+    for steamid in new {
+        callbacks::post(PERSONA_STATE_CHANGE, &persona_state_change(steamid, CHANGE_NAME));
+    }
+}
+
+/// `uint64 steamid; int flags`.
+fn persona_state_change(steamid: u64, flags: i32) -> [u8; 12] {
+    let mut out = [0; 12];
+    out[0..8].copy_from_slice(&steamid.to_le_bytes());
+    out[8..12].copy_from_slice(&flags.to_le_bytes());
+    out
+}
 
 pub const CODE: Code = &[
     ("GetPersonaName", persona_name as Slot),
     ("GetPersonaState", persona_state as Slot),
     ("GetFriendPersonaName", friend_persona_name as Slot),
+    ("RequestUserInformation", request_user_information as Slot),
     ("SetRichPresence", set_rich_presence as Slot),
     // Strings, where null could crash a game.
     ("GetFriendPersonaNameHistory", empty_str as Slot),
@@ -29,14 +91,42 @@ extern "C" fn persona_state(_: *mut c_void) -> i32 {
     session::get().logged_on() as i32
 }
 
-/// `const char *GetFriendPersonaName(CSteamID)`: known for the player only.
+/// `const char *GetFriendPersonaName(CSteamID)`: empty for a player whose
+/// name hasn't come yet.
 extern "C" fn friend_persona_name(_: *mut c_void, steamid: u64) -> *const c_char {
     let session = session::get();
     if steamid != 0 && steamid == session.steamid() {
-        session.persona_name.as_ptr()
-    } else {
-        c"".as_ptr()
+        return session.persona_name.as_ptr();
     }
+    // The name lives as long as the shim: names are never removed.
+    names().known.get(&steamid).map_or(c"".as_ptr(), |name| name.as_ptr())
+}
+
+/// `bool RequestUserInformation(CSteamID, bool name_only)`: `true` while the
+/// name is on its way, then `PersonaStateChange_t` follows. `false` when it
+/// is already known, or can't be asked for (offline). Avatars aren't fetched.
+extern "C" fn request_user_information(_: *mut c_void, steamid: u64, _name_only: bool) -> bool {
+    let session = session::get();
+    if steamid == 0 || steamid == session.steamid() || !session.logged_on() {
+        return false;
+    }
+    {
+        let mut names = names();
+        if names.known.contains_key(&steamid) {
+            return false;
+        }
+        if !names.asked.insert(steamid) {
+            return true;
+        }
+    }
+    let request = RequestPersonas {
+        steamids: vec![steamid],
+    };
+    if session.send(from_game::Msg::RequestPersonas(request)) {
+        return true;
+    }
+    names().asked.remove(&steamid);
+    false
 }
 
 /// Accepted and dropped: nobody sees it yet.
