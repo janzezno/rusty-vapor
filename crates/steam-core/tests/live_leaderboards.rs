@@ -1,6 +1,6 @@
 //! Live check of leaderboards, signed in with the login saved in the
-//! keyring: finds a leaderboard and reads its top entries and the friends'
-//! entries. It uploads no score.
+//! keyring: finds a leaderboard, reads its top entries and the friends'
+//! entries, and gets the names of the top players. It uploads no score.
 //!
 //! `cargo test -p steam-core --test live_leaderboards -- --ignored --nocapture`
 //!
@@ -8,9 +8,13 @@
 //! app; `RUSTY_VAPOR_LB_APPID` and `RUSTY_VAPOR_LB_NAME` pick another. Close
 //! rusty-vapor first: a second session on the same account drops the first.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use game_ipc::{DownloadEntries, FindLeaderboard, RESULT_OK};
 use steam_core::leaderboards;
-use steam_net::{Connection, cm};
+use steam_core::personas::PersonaNames;
+use steam_net::{Connection, Event, cm};
 
 #[tokio::test]
 #[ignore = "talks to the live Steam network with the saved login"]
@@ -29,7 +33,7 @@ async fn finds_a_leaderboard_and_reads_it() {
 
     let http = cm::HttpClient::new();
     let server = cm::fetch_servers(&http, 0).await.unwrap().remove(0);
-    let (conn, _events) = Connection::connect(&server).await.unwrap();
+    let (conn, mut events) = Connection::connect(&server).await.unwrap();
     steam_auth::logon(
         &conn,
         &saved.account_name,
@@ -38,6 +42,14 @@ async fn finds_a_leaderboard_and_reads_it() {
     )
     .await
     .expect("logon");
+    // As the client does: every packet goes past the names.
+    let personas = Arc::new(PersonaNames::default());
+    let names = personas.clone();
+    tokio::spawn(async move {
+        while let Some(Event::Packet(packet)) = events.recv().await {
+            names.on_packet(&packet);
+        }
+    });
 
     let missing = FindLeaderboard {
         call: 1,
@@ -83,6 +95,16 @@ async fn finds_a_leaderboard_and_reads_it() {
     if board.entry_count > 0 {
         assert!(!got.entries.is_empty());
     }
+
+    let ids: Vec<u64> = got.entries.iter().map(|e| e.steamid).collect();
+    let named = personas.names(&conn, &ids, Duration::from_secs(5)).await;
+    eprintln!("names: {} of {} top players", named.len(), ids.len());
+    assert!(
+        !ids.is_empty() && !named.is_empty(),
+        "Steam named none of the top players"
+    );
+    let again = personas.names(&conn, &ids, Duration::ZERO).await;
+    assert!(named.iter().all(|p| again.contains(p)), "kept for the next download");
 
     let friends = DownloadEntries {
         call: 4,

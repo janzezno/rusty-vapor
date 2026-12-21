@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use game_ipc::{
     Achievement, AuthSessionValidated, AuthTicket, AuthTicketConfirmed, Dlc, FromGame, InstalledApp,
-    LeaderboardEntries, LeaderboardEntry, LeaderboardFound, Logon, RESULT_OK, ScoreUploaded, Session, Stat, StatKind,
-    StatValue, Stats, StatsStored, ToGame, from_game, to_game,
+    LeaderboardEntries, LeaderboardEntry, LeaderboardFound, Logon, Persona, Personas, RESULT_OK, ScoreUploaded,
+    Session, Stat, StatKind, StatValue, Stats, StatsStored, ToGame, from_game, to_game,
 };
 
 use crate::callbacks::CallbackMsg;
@@ -174,9 +174,16 @@ fn game_sees_the_account_through_the_interfaces() {
                             entry_count: 4,
                         })]
                     }
+                    // Names first, as rusty-vapor sends them.
                     from_game::Msg::DownloadEntries(download) => {
-                        vec![to_game::Msg::LeaderboardEntries(entries(download))]
+                        let entries = entries(download);
+                        let ids: Vec<u64> = entries.entries.iter().map(|e| e.steamid).collect();
+                        vec![
+                            to_game::Msg::Personas(personas(&ids)),
+                            to_game::Msg::LeaderboardEntries(entries),
+                        ]
                     }
+                    from_game::Msg::RequestPersonas(req) => vec![to_game::Msg::Personas(personas(&req.steamids))],
                     from_game::Msg::Hello(_) => panic!("a second hello"),
                 };
                 for reply in replies {
@@ -345,6 +352,7 @@ fn game_sees_the_account_through_the_interfaces() {
 
     user_stats(client, user, pipe, &stored);
     leaderboards(pipe);
+    other_players(friends, pipe);
     remote_storage(
         client,
         user,
@@ -364,6 +372,8 @@ fn game_sees_the_account_through_the_interfaces() {
     go.send(()).unwrap();
     assert_eq!(next_callback(pipe), Some(103));
     assert!(!call!(steam_user, 1, fn() -> bool));
+    // SteamFriends017: RequestUserInformation 37. Offline, nothing to wait for.
+    assert!(!call!(friends, 37, fn(u64, bool) -> bool, STEAMID + 3, true));
     // Offline, a leaderboard call fails at once.
     let stats = interface(c"STEAMUSERSTATS_INTERFACE_VERSION012");
     let call = call!(stats, 23, fn(*const c_char) -> u64, c"Fastest".as_ptr());
@@ -896,6 +906,7 @@ fn leaderboards(pipe: i32) {
 
     // DownloadLeaderboardEntries 28, GetDownloadedLeaderboardEntry 30.
     let call = call!(stats, 28, fn(u64, i32, i32, i32) -> u64, board, 0, 1, 10);
+    assert_eq!(persona_change(pipe), STEAMID + 1, "names come before the entries");
     let result = call_result(pipe, call, 1105, 20);
     assert_eq!((long(&result, 0), int(&result, 16)), (board, 2));
     let entries = long(&result, 8);
@@ -928,6 +939,7 @@ fn leaderboards(pipe: i32) {
     // DownloadLeaderboardEntriesForUsers 29.
     let users = [STEAMID + 5];
     let call = call!(stats, 29, fn(u64, *const u64, i32) -> u64, board, users.as_ptr(), 1);
+    assert_eq!(persona_change(pipe), STEAMID + 5);
     let result = call_result(pipe, call, 1105, 20);
     assert_eq!(int(&result, 16), 1);
     assert!(call!(
@@ -941,4 +953,47 @@ fn leaderboards(pipe: i32) {
         0
     ));
     assert_eq!(long(&entry, 0), STEAMID + 5);
+}
+
+/// The fake rusty-vapor's names: "Player n" for the player's SteamID plus n,
+/// none for the player, who the shim knows, or for n = 9.
+fn personas(steamids: &[u64]) -> Personas {
+    Personas {
+        personas: steamids
+            .iter()
+            .filter(|&&id| id != STEAMID && id != STEAMID + 9)
+            .map(|&id| Persona {
+                steamid: id,
+                name: format!("Player {}", id - STEAMID),
+            })
+            .collect(),
+    }
+}
+
+/// Waits for `PersonaStateChange_t` about a new name, and gives its player.
+fn persona_change(pipe: i32) -> u64 {
+    let (id, data) = next_callback_data(pipe).unwrap();
+    assert_eq!((id, data.len()), (304, 12), "PersonaStateChange_t");
+    assert_eq!(&data[8..12], &1i32.to_le_bytes(), "k_EPersonaChangeName");
+    u64::from_le_bytes(data[0..8].try_into().unwrap())
+}
+
+/// Other players' names in SteamFriends017: GetFriendPersonaName 7,
+/// RequestUserInformation 37. Runs after [`leaderboards`], which named
+/// players 1 and 5.
+fn other_players(friends: *mut c_void, pipe: i32) {
+    let name = |id: u64| string(call!(friends, 7, fn(u64) -> *const c_char, id));
+    let request = |id: u64| call!(friends, 37, fn(u64, bool) -> bool, id, true);
+    assert_eq!(name(STEAMID), "Player");
+    assert_eq!(name(STEAMID + 1), "Player 1", "named by a leaderboard download");
+    assert!(!request(STEAMID + 1), "already known");
+    assert!(!request(STEAMID), "the player");
+    assert!(!request(0));
+
+    assert_eq!(name(STEAMID + 2), "");
+    assert!(request(STEAMID + 2));
+    assert!(request(STEAMID + 2), "still on its way");
+    assert_eq!(persona_change(pipe), STEAMID + 2);
+    assert_eq!(name(STEAMID + 2), "Player 2");
+    assert!(!request(STEAMID + 2));
 }

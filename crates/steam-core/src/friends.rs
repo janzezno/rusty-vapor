@@ -16,7 +16,7 @@ use steam_proto::{
 use crate::chat::{ChatMessage, History};
 
 /// `EClientPersonaStateFlag` bits: which fields a persona state carries.
-mod flag {
+pub(crate) mod flag {
     pub const STATUS: u32 = 1;
     pub const PLAYER_NAME: u32 = 2;
     pub const PRESENCE: u32 = 16;

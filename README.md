@@ -52,17 +52,16 @@ an unlocked achievement shows as a desktop notification. While you're
 signed in, games also get auth session tickets, which most online
 multiplayer games use to prove who you are to their servers, and
 leaderboards: games can find them, post your score, and show the top
-scores, those around yours and your friends'.
+scores, those around yours and your friends', with the players' names.
 The game page shows the signed-in player's achievement progress and can refresh it.
 Games that save through Steam Cloud's API have their saves synced with Steam
 Cloud before they start and after they exit, and you're asked which copy to
 keep when both changed. Auto-Cloud saves, which games keep in their own
 folders (under Proton, in the game's Wine prefix), sync the same way, with or
 without the stand-in. Not there yet: stats while offline, other players'
-names on leaderboards, Workshop files attached to leaderboard scores, and
-checking players' tickets in games that host through Steam's game server
-API. Each game gets the stand-in through a private view of `~/.steam`,
-which needs unprivileged user namespaces (allowed on Arch and Fedora, restricted
+avatars, Workshop files attached to leaderboard scores, and checking
+players' tickets in games that host through Steam's game server API. Each
+game gets the stand-in through a private view of `~/.steam`, which needs unprivileged user namespaces (allowed on Arch and Fedora, restricted
 by default on Ubuntu 24.04). Where it can't be used, Steamworks games are marked
 "May need Steam" and need the official client running.
 

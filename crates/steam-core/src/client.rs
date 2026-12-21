@@ -738,6 +738,7 @@ impl Client {
                         return Ended::Disconnected;
                     }
                     Some(Event::Packet(packet)) => {
+                        self.persona_packet(&packet);
                         if !self.auth_ticket_packet(&packet) {
                             self.social.on_packet(&packet, &online.conn, &self.apps);
                         }
@@ -934,6 +935,17 @@ impl Client {
         #[cfg(not(target_os = "linux"))]
         let _ = packet;
         false
+    }
+
+    /// Shows the games' socket a persona state, for the players' names games
+    /// asked for. The friends list still gets the packet.
+    fn persona_packet(&self, packet: &steam_net::Packet) {
+        #[cfg(target_os = "linux")]
+        if let Some(ipc) = self.games.ipc() {
+            ipc.personas().on_packet(packet);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = packet;
     }
 
     /// Changes what running and future games are told about the account.

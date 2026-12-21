@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use game_ipc::{FromGame, Hello, ToGame, from_game, to_game};
 
-use crate::{auth, callbacks, leaderboards, stats};
+use crate::{auth, callbacks, friends, leaderboards, stats};
 
 /// How long to wait for rusty-vapor to answer. Games call `SteamAPI_Init` on
 /// their main thread, so not long.
@@ -184,6 +184,9 @@ fn read_updates(session: &Session, mut stream: UnixStream) {
             Ok(ToGame {
                 msg: Some(to_game::Msg::LeaderboardEntries(entries)),
             }) => leaderboards::downloaded(entries),
+            Ok(ToGame {
+                msg: Some(to_game::Msg::Personas(personas)),
+            }) => friends::learned(personas.personas),
             Ok(_) => {}
             Err(err) => {
                 if err.kind() != io::ErrorKind::UnexpectedEof {

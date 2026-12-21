@@ -28,6 +28,7 @@ pub mod leaderboards;
 pub mod library;
 #[cfg(target_os = "linux")]
 mod notify;
+pub mod personas;
 pub mod played;
 pub mod runner;
 pub mod social;

@@ -13,7 +13,9 @@
 //! Leaderboard requests ([`FindLeaderboard`], [`UploadScore`],
 //! [`DownloadEntries`]) carry the game's call handle, and their answers
 //! ([`LeaderboardFound`], [`ScoreUploaded`], [`LeaderboardEntries`]) carry it
-//! back, in whatever order Steam answers.
+//! back, in whatever order Steam answers. [`RequestPersonas`] asks for
+//! other players' names, which come in [`Personas`]; names of the players in
+//! a leaderboard download come that way too, just before the entries.
 //!
 //! Each message is a protobuf, preceded by its length as a little-endian
 //! `u32`. This crate only uses `std` and `prost`, so the shim stays small.
@@ -34,7 +36,7 @@ pub const MAX_FRAME: usize = 16 << 20;
 /// From the game to rusty-vapor.
 #[derive(Clone, PartialEq, Message)]
 pub struct FromGame {
-    #[prost(oneof = "from_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
+    #[prost(oneof = "from_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11")]
     pub msg: Option<from_game::Msg>,
 }
 
@@ -63,13 +65,15 @@ pub mod from_game {
         UploadScore(super::UploadScore),
         #[prost(message, tag = "10")]
         DownloadEntries(super::DownloadEntries),
+        #[prost(message, tag = "11")]
+        RequestPersonas(super::RequestPersonas),
     }
 }
 
 /// From rusty-vapor to the game.
 #[derive(Clone, PartialEq, Message)]
 pub struct ToGame {
-    #[prost(oneof = "to_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
+    #[prost(oneof = "to_game::Msg", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11")]
     pub msg: Option<to_game::Msg>,
 }
 
@@ -98,6 +102,8 @@ pub mod to_game {
         ScoreUploaded(super::ScoreUploaded),
         #[prost(message, tag = "10")]
         LeaderboardEntries(super::LeaderboardEntries),
+        #[prost(message, tag = "11")]
+        Personas(super::Personas),
     }
 }
 
@@ -518,6 +524,31 @@ pub struct LeaderboardEntry {
     /// The Workshop file attached to the entry; `u64::MAX` if none.
     #[prost(fixed64, tag = "5")]
     pub ugc: u64,
+}
+
+/// Asks for other players' names. Answered by [`Personas`], with the names
+/// Steam gave in time; players it gave none for are left out.
+#[derive(Clone, PartialEq, Message)]
+pub struct RequestPersonas {
+    #[prost(fixed64, repeated, tag = "1")]
+    pub steamids: Vec<u64>,
+}
+
+/// Players' names, answering [`RequestPersonas`] or sent ahead of
+/// [`LeaderboardEntries`] for the players in them.
+#[derive(Clone, PartialEq, Message)]
+pub struct Personas {
+    #[prost(message, repeated, tag = "1")]
+    pub personas: Vec<Persona>,
+}
+
+/// One player's name.
+#[derive(Clone, PartialEq, Message)]
+pub struct Persona {
+    #[prost(fixed64, tag = "1")]
+    pub steamid: u64,
+    #[prost(string, tag = "2")]
+    pub name: String,
 }
 
 /// `msg` with its length in front, ready to write.
