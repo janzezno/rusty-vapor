@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in, so online multiplayer games that use them can prove who you are to a
   server, another player or their web service. Games that host a match can
   also have Steam check other players' tickets.
+- Games started from rusty-vapor can use their Steam leaderboards while
+  you're signed in: find or create one, post your score with its details,
+  and show the top scores, the ones around yours, your friends' or chosen
+  players'. Offline, a game hears at once that the leaderboard can't be
+  reached instead of waiting.
 
 ## [0.2.1] - 2026-12-13
 

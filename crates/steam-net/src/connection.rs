@@ -175,6 +175,16 @@ impl Connection {
         self.call_with_header(emsg, self.inner.base_header(), body).await
     }
 
+    /// Sends a request about `appid` and waits for the reply, as [`call`](Self::call)
+    /// does. The header names the app (`routing_appid`), which Steam needs to
+    /// route some requests, such as leaderboard ones, to the server that
+    /// answers them.
+    pub async fn call_for_app(&self, emsg: EMsg, appid: u32, body: &impl prost::Message) -> Result<Packet> {
+        let mut header = self.inner.base_header();
+        header.routing_appid = Some(appid);
+        self.call_with_header(emsg, header, body).await
+    }
+
     /// Sends a request that Steam answers in several parts, and collects the
     /// replies until `is_last` returns `true` for one of them.
     pub async fn call_many(

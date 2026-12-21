@@ -5,8 +5,8 @@
 //! Reads and changes are then local. `StoreStats` sends what changed through
 //! rusty-vapor to Steam; `UserStatsStored_t` and, for each achievement
 //! unlocked, `UserAchievementStored_t` follow when Steam has them.
-//! Leaderboards, global stats and other players' stats are not done: their
-//! methods return 0 or `false`.
+//! Leaderboards are in [`crate::leaderboards`]. Global stats and other
+//! players' stats are not done: their methods return 0 or `false`.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -16,7 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use game_ipc::{RESULT_OK, RequestStats, StatKind, StatValue, Stats, StatsStored, StoreStats, from_game};
 
 use crate::callbacks;
-use crate::interfaces::{Code, Slot, Version, empty_str};
+use crate::interfaces::{Code, Slot, Version};
+use crate::leaderboards;
 use crate::session::{self, Session};
 
 /// `UserStatsReceived_t`: game id, `EResult`, the player's SteamID.
@@ -284,7 +285,7 @@ fn cstring(mut s: String) -> CString {
 ///
 /// # Safety
 /// `name` must be null or a C string.
-unsafe fn arg<'a>(name: *const c_char) -> Option<&'a str> {
+pub(crate) unsafe fn arg<'a>(name: *const c_char) -> Option<&'a str> {
     if name.is_null() {
         return None;
     }
@@ -296,7 +297,7 @@ unsafe fn arg<'a>(name: *const c_char) -> Option<&'a str> {
 ///
 /// # Safety
 /// `out` must be null or writable.
-unsafe fn put<T>(out: *mut T, value: T) {
+pub(crate) unsafe fn put<T>(out: *mut T, value: T) {
     if !out.is_null() {
         // SAFETY: the caller promised a writable `T`.
         unsafe { out.write_unaligned(value) };
@@ -329,7 +330,37 @@ pub const CODE: Code = &[
         get_user_achievement_and_unlock_time as Slot,
     ),
     ("ResetAllStats", reset_all_stats as Slot),
-    ("GetLeaderboardName", empty_str as Slot),
+    (
+        "FindOrCreateLeaderboard",
+        leaderboards::find_or_create_leaderboard as Slot,
+    ),
+    ("FindLeaderboard", leaderboards::find_leaderboard as Slot),
+    ("GetLeaderboardName", leaderboards::get_leaderboard_name as Slot),
+    (
+        "GetLeaderboardEntryCount",
+        leaderboards::get_leaderboard_entry_count as Slot,
+    ),
+    (
+        "GetLeaderboardSortMethod",
+        leaderboards::get_leaderboard_sort_method as Slot,
+    ),
+    (
+        "GetLeaderboardDisplayType",
+        leaderboards::get_leaderboard_display_type as Slot,
+    ),
+    (
+        "DownloadLeaderboardEntries",
+        leaderboards::download_leaderboard_entries as Slot,
+    ),
+    (
+        "DownloadLeaderboardEntriesForUsers",
+        leaderboards::download_leaderboard_entries_for_users as Slot,
+    ),
+    (
+        "GetDownloadedLeaderboardEntry",
+        leaderboards::get_downloaded_leaderboard_entry as Slot,
+    ),
+    ("UploadLeaderboardScore", leaderboards::upload_leaderboard_score as Slot),
 ];
 
 /// `bool RequestCurrentStats()`: `false` if not signed in.

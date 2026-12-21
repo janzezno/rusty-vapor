@@ -24,6 +24,7 @@ pub mod installs;
 pub mod ipc;
 pub mod launch;
 pub mod launch_line;
+pub mod leaderboards;
 pub mod library;
 #[cfg(target_os = "linux")]
 mod notify;
